@@ -78,6 +78,45 @@ git checkout main && docker compose up -d --build
 - Zero-risk alternative: deploy a second container on a test host (e.g. a `kairos2.solay.cloud`
   Traefik router) against a **copy** of `data/`, verify, then cut `kairos.solay.cloud` over.
 
+## SolWhisper task ingest (bearer API)
+
+SolWhisper POSTs meeting action-items straight into your **inbox** via a per-user bearer
+token. The token is **hashed at rest** (sha256, like sessions) and shown **once** on
+creation — copy it then; if you lose it, regenerate (the old one dies instantly).
+
+**Mint / revoke (in the app):** Settings (⚙) → **Profile → API access** → *Generate token*.
+`/api/me` exposes only `hasApiToken` — the raw token is never returned again.
+
+**Endpoints** (auth by `Authorization: Bearer <token>` alone — no cookie/CSRF):
+| Method · path | Purpose |
+|---|---|
+| `POST /api/ingest/tasks` | File tasks into the inbox. Idempotent by `url` (`solwhisper:<meeting_id>:<idx>`); re-POSTing a meeting skips tasks already on the board. Max **50** tasks/call, body ≤ **1 MiB**, rate-limited per token. |
+| `GET /api/ingest/fronts` | Live taxonomy (`companies` + `fronts[]`) to enrich the extraction prompt and show "connected · N companies". |
+
+Smoke-test from the VPS (replace `$TOK`):
+```bash
+TOK=<token from the app>
+# taxonomy read
+curl -s -H "Authorization: Bearer $TOK" http://127.0.0.1:8765/api/ingest/fronts
+# file one task
+curl -s -X POST http://127.0.0.1:8765/api/ingest/tasks \
+  -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
+  -d '{"meeting_id":"demo1","tasks":[{"idx":0,"title":"Send revised quote",
+       "company":"Acme Studio","category":"Sales","project":"Bluebird","est":"30m"}]}'
+# -> {"ok":true,"created":1,"skipped":0,"results":[{"idx":0,"status":"created","front":"AS-SALE",...}]}
+```
+
+**TLS note:** TLS terminates at **Traefik**; requests reach the app as plain `http`, so the
+app does **not** (and must not) enforce HTTPS in-process — HTTPS is the proxy's job. Always
+hand SolWhisper the public `https://kairos.solay.cloud` base URL; the bearer token must only
+ever travel over the TLS leg. The rate limiter keys on `X-Forwarded-For` (set by Traefik).
+
+**Ingest never mutates the taxonomy.** An unmatched company/category does not create a
+company or front — the task lands in the inbox with the project preserved as its `group`,
+for weekly triage. (Extractor-supplied importance/urgency are validated but currently
+ignored so tasks inherit their front; flip `TRUST_INGEST_PRIORITY` in `kiros_web.py` to
+trust them.)
+
 ## Updating later
 ```bash
 cd ~/kiros && git pull && docker compose up -d --build

@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_admin     INTEGER NOT NULL DEFAULT 0,
   is_active    INTEGER NOT NULL DEFAULT 1,
   ics_token    TEXT UNIQUE,
+  api_token_hash TEXT,                        -- sha256(bearer token), hex; raw shown once
   created_at   TEXT NOT NULL,
   last_seen_at TEXT
 );
@@ -63,6 +64,15 @@ class Store:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
             c.executescript(_SCHEMA)
+            self._migrate(c)
+
+    def _migrate(self, c: sqlite3.Connection) -> None:
+        """Lightweight, idempotent column adds for DBs created before a feature.
+        `CREATE TABLE IF NOT EXISTS` never alters an existing table, so new
+        columns are added here. Safe to run on every open."""
+        cols = {row["name"] for row in c.execute("PRAGMA table_info(users)")}
+        if "api_token_hash" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN api_token_hash TEXT")
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.db_path, timeout=10)
@@ -103,6 +113,23 @@ class Store:
         if not token:
             return None
         return self._one("SELECT * FROM users WHERE ics_token=?", (token,))
+
+    def set_api_token_hash(self, uid: str, token_hash: str) -> None:
+        """Store (or replace) the hashed bearer token. Replacing instantly
+        invalidates any previously issued token — there is only ever one."""
+        self._exec("UPDATE users SET api_token_hash=? WHERE id=?", (token_hash, uid))
+
+    def get_user_by_api_token_hash(self, token_hash: str):
+        """The ACTIVE user owning this token hash — else None. Mirrors
+        session_user: identity is resolved from the presented secret alone, and
+        inactive users are rejected in SQL so no caller can forget the check."""
+        if not token_hash:
+            return None
+        return self._one(
+            "SELECT * FROM users WHERE api_token_hash=? AND is_active = 1", (token_hash,))
+
+    def clear_api_token(self, uid: str) -> None:
+        self._exec("UPDATE users SET api_token_hash=NULL WHERE id=?", (uid,))
 
     def email_exists(self, email: str) -> bool:
         return self.get_user_by_email(email) is not None

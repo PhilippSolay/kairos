@@ -117,6 +117,24 @@ def end_session(store, cookie_token: str) -> None:
         store.delete_session(token_hash(cookie_token))
 
 
+# --- API tokens (bearer; hashed at rest, like sessions/resets) --------------
+def issue_api_token(store, uid: str) -> str:
+    """Generate a per-user bearer token, store only its hash, return the RAW
+    token (shown once). Re-issuing replaces the stored hash, so the old token
+    is instantly invalid."""
+    token = new_token()
+    store.set_api_token_hash(uid, token_hash(token))
+    return token
+
+
+def user_for_api_token(store, raw_token: str):
+    """Resolve the active user presenting this bearer token, or None. The raw
+    secret is hashed and looked up — never string-compared against the store."""
+    if not raw_token:
+        return None
+    return store.get_user_by_api_token_hash(token_hash(raw_token))
+
+
 # --- orchestration ----------------------------------------------------------
 def signup(store, email: str, name: str, password: str):
     """Create an active user. Returns (user_dict, None) or (None, error_message).

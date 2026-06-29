@@ -2328,12 +2328,23 @@ async function profPost(path, data) {
 }
 function initProfile() {
   const setMsg = (id, text, ok) => { const m = $(id); if (m) { m.textContent = text; m.classList.toggle("ok", !!ok); } };
+  // Token UI: connected state only — the secret is hashed at rest and never
+  // re-shown, so we reflect hasApiToken and reveal the raw token once on create.
+  const renderToken = (connected) => {
+    const create = $("#tok-create"), revoke = $("#tok-revoke");
+    if (create) create.textContent = connected ? "Regenerate token" : "Generate token";
+    if (revoke) revoke.hidden = !connected;
+  };
+  const hideReveal = () => { const r = $("#tok-reveal"); if (r) r.hidden = true; };
+
   const openBtn = $("#account-profile");
   if (openBtn) openBtn.onclick = () => {
-    ["#prof-name-msg", "#prof-pw-msg", "#prof-deact-msg"].forEach((i) => setMsg(i, "", false));
+    ["#prof-name-msg", "#prof-pw-msg", "#prof-deact-msg", "#tok-msg"].forEach((i) => setMsg(i, "", false));
+    hideReveal();
     api("/api/me").then((me) => {
       if ($("#prof-name")) $("#prof-name").value = me.name || "";
       if ($("#prof-email")) $("#prof-email").value = me.email || "";
+      renderToken(!!me.hasApiToken);
     }).catch(() => {});
     $("#profile").hidden = false;
   };
@@ -2351,6 +2362,27 @@ function initProfile() {
     if (r.ok) { $("#prof-pw-cur").value = ""; $("#prof-pw-new").value = ""; }
     setMsg("#prof-pw-msg", r.ok ? "Password updated." : (r.body.error || "Could not update."), r.ok);
   };
+  const tokCreate = $("#tok-create");
+  if (tokCreate) tokCreate.onclick = async () => {
+    const r = await profPost("/api/token/create", {});
+    if (r.ok && r.body.token) {
+      const reveal = $("#tok-reveal"), val = $("#tok-value");
+      if (val) val.value = r.body.token;
+      if (reveal) reveal.hidden = false;
+      if (val) { val.focus(); val.select(); }
+      renderToken(true);
+      setMsg("#tok-msg", "Token created. Copy it now — it won't be shown again.", true);
+    } else {
+      setMsg("#tok-msg", r.body.error || "Could not create token.", false);
+    }
+  };
+  const tokRevoke = $("#tok-revoke");
+  if (tokRevoke) tokRevoke.onclick = async () => {
+    const r = await profPost("/api/token/revoke", {});
+    if (r.ok) { hideReveal(); renderToken(false); setMsg("#tok-msg", "Token revoked.", true); }
+    else setMsg("#tok-msg", r.body.error || "Could not revoke.", false);
+  };
+
   const deactBtn = $("#prof-deact-btn");
   if (deactBtn) deactBtn.onclick = () => { $("#prof-deact-confirm").hidden = false; deactBtn.hidden = true; };
   const deactGo = $("#prof-deact-go");

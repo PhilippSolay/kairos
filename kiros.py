@@ -220,6 +220,41 @@ def parse_board(text: str) -> Board:
     return board
 
 
+def _norm(s: str) -> str:
+    """Match key for taxonomy comparison — case- and whitespace-insensitive."""
+    return (s or "").strip().casefold()
+
+
+def resolve_front(board: Board, explicit_front: str, company: str, category: str) -> str:
+    """Map an imported task's (explicit code | company | category) onto an
+    EXISTING front code, or "" when nothing matches confidently.
+
+    Pure and side-effect-free: it never creates a company or front, so an
+    upstream LLM guess can't pollute the registry. Deterministic, conservative
+    resolution (no fuzzy matching):
+      1. explicit_front, if it's a real code            → explicit_front
+      2. exact (surface==company, name==category) match → that code
+      3. company maps to exactly ONE front              → that code
+      4. otherwise                                       → ""  (unmapped → inbox)
+    """
+    explicit = (explicit_front or "").strip()
+    if explicit and explicit in board.fronts:
+        return explicit
+
+    company_n, category_n = _norm(company), _norm(category)
+    if not company_n:
+        return ""
+
+    if category_n:
+        for code, front in board.fronts.items():
+            if _norm(front.surface) == company_n and _norm(front.name) == category_n:
+                return code
+
+    by_company = [code for code, front in board.fronts.items()
+                  if _norm(front.surface) == company_n]
+    return by_company[0] if len(by_company) == 1 else ""
+
+
 # --- Scoring (pure; the heart of the system) ----------------------------------
 def deadline_pressure(task: Task, today: date, w: dict) -> float:
     if task.due is None:

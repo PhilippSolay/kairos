@@ -69,6 +69,17 @@ TODAY_SCREEN_N = 5
 SESSION_MAX_AGE = 60 * 60 * 24 * 30
 MAX_BODY = 1 << 20                                # reject request bodies larger than 1 MiB
 
+# --- SolWhisper ingest (POST /api/ingest/tasks) limits ------------------------
+MAX_INGEST_TASKS = 50                             # tasks per ingest call
+MAX_INGEST_TITLE = 500                            # chars
+MAX_INGEST_DESC = 5000                            # chars (lives in the JSON sidecar)
+MAX_INGEST_SHORT = 120                            # company / category / project chars
+MAX_INGEST_MEETING_ID = 200                       # chars
+ENERGY_LEVELS = ("low", "med", "high")
+# Day-one stance: the extractor's importance/urgency are validated but NOT applied
+# (tasks inherit their front instead). Flip to True once the extraction is trusted.
+TRUST_INGEST_PRIORITY = False
+
 # Per-user starter board, written on first login if the user has no board yet.
 # A new user's first board is pre-filled with a small EXAMPLE set (cleared the
 # moment they add their own contexts in onboarding — see /api/examples/clear).
@@ -275,6 +286,71 @@ def normalize_est(v) -> str:
 
 def effort_of(est) -> float:
     return kiros.EST_EFFORT[normalize_est(est)]
+
+
+# --- Ingest payload normalization (never trust the payload) -------------------
+def ingest_clean(value, limit: int) -> str:
+    """Single-line, '·'-stripped, length-bounded — same guard format_task_line
+    applies, so a value stays identical whether it's stored or used as a key."""
+    return kiros._oneline(str(value or "")).replace("·", "-").strip()[:limit]
+
+
+def ingest_date(value):
+    """Strict ISO date, or the date part of an ISO datetime (e.g. captured_at);
+    None on anything unparseable. Used for both `due` and `added`."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value).strip()[:10])
+    except ValueError:
+        return None
+
+
+def ingest_rank(value):
+    """Coerce to an importance/urgency in 1–5, else None."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return n if 1 <= n <= 5 else None
+
+
+def prepare_ingest_task(item, meeting_id: str, captured_at):
+    """Validate + normalize one ingest task into a flat spec.
+    Returns (spec, None) on success or (None, problem) on a hard validation error
+    so the caller can reject the whole batch before writing anything."""
+    if not isinstance(item, dict):
+        return None, "must be an object"
+    title = kiros._oneline(str(item.get("title", ""))).strip()
+    if not title:
+        return None, "title is required"
+    if len(title) > MAX_INGEST_TITLE:
+        return None, "title exceeds %d chars" % MAX_INGEST_TITLE
+    idx = item.get("idx")
+    if isinstance(idx, bool) or not isinstance(idx, int):
+        if isinstance(idx, str) and idx.strip().lstrip("-").isdigit():
+            idx = int(idx)
+        else:
+            return None, "idx (int) is required"
+    energy = str(item.get("energy", "") or "").strip().lower()
+    return {
+        "idx": idx,
+        "title": title,
+        "front": ingest_clean(item.get("front", ""), MAX_INGEST_SHORT),
+        "company": str(item.get("company", "") or "")[:MAX_INGEST_SHORT],
+        "category": str(item.get("category", "") or "")[:MAX_INGEST_SHORT],
+        "group": ingest_clean(item.get("project", ""), MAX_INGEST_SHORT),
+        # Validated to 1–5 but suppressed unless we trust the extractor (inherit front).
+        "importance": ingest_rank(item.get("importance")) if TRUST_INGEST_PRIORITY else None,
+        "urgency": ingest_rank(item.get("urgency")) if TRUST_INGEST_PRIORITY else None,
+        "est": normalize_est(item.get("est")),
+        "due": ingest_date(item.get("due")),
+        "energy": energy if energy in ENERGY_LEVELS else "",
+        "avoid": bool(item.get("avoid")),
+        "added": ingest_date(captured_at) or date.today(),
+        "description": str(item.get("description", "") or "")[:MAX_INGEST_DESC],
+        "url": "solwhisper:%s:%d" % (meeting_id, idx),
+    }, None
 
 
 # --- Completions log ----------------------------------------------------------
@@ -768,6 +844,16 @@ class Handler(BaseHTTPRequestHandler):
     def _user(self):
         return auth.user_for_session(STORE, self._cookies().get(auth.SESSION_COOKIE))
 
+    def _bearer_token(self) -> str:
+        """The raw bearer token from the Authorization header, or "" if absent
+        or malformed. Session-independent — never touches cookies or CSRF."""
+        scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+        return token.strip() if scheme.lower() == "bearer" else ""
+
+    def _api_user(self):
+        """Resolve the active user from the request's bearer token, or None."""
+        return auth.user_for_api_token(STORE, self._bearer_token())
+
     def _client_ip(self) -> str:
         # Behind Traefik the socket peer is the proxy; trust its X-Forwarded-For
         # so the rate limiter keys on the real client (paired with email keys below).
@@ -799,6 +885,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._serve_web_html(PUBLIC_PAGES[path])
             return
 
+        # Bearer-authed taxonomy read (SolWhisper prompt enrichment): handled
+        # before the cookie session gate, same as the POST ingest endpoint.
+        if path == "/api/ingest/fronts":
+            self._ingest_fronts()
+            return
+
         user = self._user()
         if not user:
             if path.startswith("/api/"):
@@ -819,7 +911,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._serve_web_html("admin.html")
         elif path == "/api/me":
             self._json({"email": user["email"], "name": user["name"],
-                        "isAdmin": bool(user["is_admin"]), "icsToken": user["ics_token"]})
+                        "isAdmin": bool(user["is_admin"]), "icsToken": user["ics_token"],
+                        "hasApiToken": bool(user["api_token_hash"])})
         elif path == "/api/board":
             q = parse_qs(parsed.query)
             energy = (q.get("energy") or [None])[0]
@@ -1040,6 +1133,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/auth/reset":
             return self._reset(body)
 
+        # Bearer-authed, session-independent: handled BEFORE the cookie/CSRF gate.
+        # CSRF only protects cookie auth, so a bearer endpoint has no CSRF surface.
+        if path == "/api/ingest/tasks":
+            return self._ingest_tasks(body)
+
         user = self._user()
         if not user:
             self._json({"error": "auth required"}, 401)
@@ -1084,6 +1182,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/profile/deactivate":
             self._profile_deactivate(uid, body)
+            return
+        if path == "/api/token/create":
+            self._json({"ok": True, "token": auth.issue_api_token(STORE, uid)})
+            return
+        if path == "/api/token/revoke":
+            STORE.clear_api_token(uid)
+            self._json({"ok": True})
             return
 
         # Board mutations: serialized per-user + snapshotted first (see board_guard).
@@ -1257,6 +1362,94 @@ class Handler(BaseHTTPRequestHandler):
                                 urgency=int(urg) if urg is not None else None,
                                 name=str(nm).strip() if nm else None)
         self._json({"ok": ok})
+
+    # -- Ingest (bearer auth; never mutates taxonomy; idempotent by url) --
+    def _ingest_fronts(self) -> None:
+        """Live taxonomy for the SolWhisper extractor (companies + fronts), so it
+        can map to real codes and show "connected · N companies". Read-only."""
+        user = self._api_user()
+        if not user:
+            self._json({"error": "invalid or missing token"}, 401)
+            return
+        uid = user["id"]
+        ensure_user_data(uid)
+        board = self._board(uid)
+        self._json({
+            "ok": True,
+            "companies": companies_list(board),
+            "fronts": [{"code": code, "name": front.name, "company": front.surface,
+                        "importance": front.importance}
+                       for code, front in board.fronts.items()],
+        })
+
+    def _ingest_tasks(self, body) -> None:
+        """SolWhisper → inbox. Authenticates by bearer alone, never trusts the
+        payload, never creates a company/front, and is idempotent by task url.
+        The whole batch is validated before any write, so one malformed task
+        rejects the request (400) rather than half-filling the inbox."""
+        raw_token = self._bearer_token()
+        user = auth.user_for_api_token(STORE, raw_token)
+        if not user:
+            self._json({"error": "invalid or missing token"}, 401)
+            return
+        if not RATE.allow("ingest:" + auth.token_hash(raw_token)):
+            self._json({"error": "rate limited"}, 429)
+            return
+        if not isinstance(body, dict):
+            self._json({"error": "malformed body"}, 400)
+            return
+
+        meeting_id = ingest_clean(body.get("meeting_id", ""), MAX_INGEST_MEETING_ID)
+        tasks = body.get("tasks")
+        if not meeting_id or not isinstance(tasks, list) or not tasks:
+            self._json({"error": "meeting_id and a non-empty tasks[] are required"}, 400)
+            return
+        if len(tasks) > MAX_INGEST_TASKS:
+            self._json({"error": "too many tasks (max %d)" % MAX_INGEST_TASKS}, 413)
+            return
+
+        # Validate the entire batch first — atomic-ish: no partial writes on bad input.
+        prepared = []
+        for i, item in enumerate(tasks):
+            spec, problem = prepare_ingest_task(item, meeting_id, body.get("captured_at"))
+            if problem:
+                self._json({"error": "task %d: %s" % (i, problem)}, 400)
+                return
+            prepared.append(spec)
+
+        uid = user["id"]
+        ensure_user_data(uid)
+        bp = str(board_file(uid))
+        # Dedupe by url across EVERY lane incl. Done — a re-POST of an already
+        # completed meeting task is still a duplicate, not a fresh inbox item.
+        board = self._board(uid)
+        seen = {t.url for lst in board.sections.values() for t in lst if t.url}
+
+        created, skipped, results = 0, 0, []
+        with board_guard(uid):
+            for spec in prepared:
+                url = spec["url"]
+                if url in seen:
+                    skipped += 1
+                    results.append({"idx": spec["idx"], "status": "duplicate", "url": url})
+                    continue
+                code = kiros.resolve_front(board, spec["front"], spec["company"], spec["category"])
+                task = kiros.Task(
+                    title=spec["title"], front=code, group=spec["group"],
+                    importance=spec["importance"], urgency=spec["urgency"],
+                    est=spec["est"], due=spec["due"], energy=spec["energy"],
+                    added=spec["added"], avoid=spec["avoid"], url=url)
+                kiros.add_task_line(bp, "inbox", kiros.format_task_line(task))
+                if spec["description"]:
+                    save_description(desc_file(uid), url, spec["description"])
+                seen.add(url)
+                created += 1
+                entry = {"idx": spec["idx"], "status": "created", "front": code, "url": url}
+                if not code:
+                    entry["note"] = "no front match — inbox + group"
+                results.append(entry)
+
+        self._json({"ok": True, "created": created, "skipped": skipped, "results": results})
 
 
 def main() -> None:
