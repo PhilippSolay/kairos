@@ -880,13 +880,13 @@ function qeOnKeydown(e) {
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); qeExitAsTitle(); }
 }
 
-function openEditor(t, rawText) {
+function openEditor(t, rawText, lane) {
   const f = $("#editor-panel").elements;
   const company = t ? (t.company || "") : "";    // new task → no preselection (shows "Select")
   fillSelect($("#ed-company"), mg.companies.map((c) => [c, c]), company, "Select");
   populateFronts(company, t ? t.front : "");
   f.title.value = t ? t.title : (rawText || "");
-  f.lane.value = t ? (t.lane || "active") : "inbox";   // new tasks land in Inbox
+  f.lane.value = t ? (t.lane || "active") : (lane || "inbox");   // new tasks land in Inbox, or a preselected column
   buildStatusToggle(f.lane.value);
   f.group.value = t ? (t.group || "") : "";
   f.due.value = t && t.due ? t.due : "";
@@ -2003,6 +2003,13 @@ function renderBoard() {
     if (!items.length) body.appendChild(el("div", "board-empty", "—"));
     else items.forEach((t) => { edRows.push(t); body.appendChild(boardCard(t)); });
     col.appendChild(body);
+    if (lane !== "done") {   // "done" is a completion flag, not a lane you create into
+      const add = el("button", "board-add", `${SVG('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>')}<span>Add task</span>`);
+      add.type = "button";
+      add.title = `Add a task to ${laneLabel(lane)}`;
+      add.onclick = () => openEditor(null, null, lane);
+      col.appendChild(add);
+    }
     board.appendChild(col);
   });
 }

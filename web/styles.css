@@ -519,6 +519,15 @@ button.btn-danger:active { transform: scale(0.97); }
 .board-effort.over { color: var(--over); }    /* over 9h — overloaded */
 .board-col-body { display: flex; flex-direction: column; gap: 8px; }
 .board-empty { color: var(--faint); font-size: 13px; text-align: center; padding: 14px 0; }
+/* Per-column "add task" — frameless like the columns, quiet until hovered */
+.board-add {
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%;
+  margin-top: 8px; padding: 9px 0; border: 1px dashed var(--border); border-radius: 11px;
+  background: none; color: var(--faint); font: inherit; font-size: 13px; cursor: pointer;
+  transition: color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease);
+}
+.board-add:hover { color: var(--text); border-color: var(--faint); background: var(--surface-2); }
+.board-add svg { width: 15px; height: 15px; }
 /* touch-action: pan-y (not pan-x) so a horizontal touch-drag becomes a card drag instead of
    scrolling the board — matches .m-item. Press-and-hold (250ms) arms the drag; vertical
    swipe still scrolls the column; scroll the board sideways via the headers/gaps. */
