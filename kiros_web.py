@@ -672,7 +672,10 @@ def ics_for(board, today, descs: dict, comps: list) -> str:
 
 # --- Per-user UI prefs (theme etc.) ------------------------------------------
 DEFAULT_PREFS = {"theme": "system", "accent": "", "bgColor": "", "bgImage": None, "bgOpacity": 0.2,
-                 "companyIcons": {}, "laneLabels": {}, "onboarded": False}
+                 "companyIcons": {}, "laneLabels": {}, "companyColors": {}, "companyColorStyle": "dot",
+                 "onboarded": False}
+COMPANY_COLOR_STYLES = ("dot", "bar", "outline", "tint")   # how per-company colours render on cards
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 BG_MAX_BYTES = 4 * 1024 * 1024
 _BG_DATA_URL = re.compile(r"^data:image/(png|jpe?g|webp|gif);base64,(.+)$", re.DOTALL)
 
@@ -722,11 +725,23 @@ def load_prefs(uid: str) -> dict:
         return dict(DEFAULT_PREFS)
 
 
+def _clean_company_colors(raw) -> dict:
+    """Keep only {company_name: '#rrggbb'} entries; drop anything malformed (values feed a CSS custom property)."""
+    if not isinstance(raw, dict):
+        return {}
+    return {name: val.lower() for name, val in raw.items()
+            if isinstance(name, str) and isinstance(val, str) and _HEX_COLOR_RE.match(val)}
+
+
 def save_prefs(uid: str, data: dict) -> None:
     cur = load_prefs(uid)
     for k in ("theme", "accent", "bgColor", "bgImage", "bgOpacity", "companyIcons", "laneLabels", "onboarded"):
         if k in data:
             cur[k] = data[k]
+    if "companyColors" in data:
+        cur["companyColors"] = _clean_company_colors(data["companyColors"])
+    if data.get("companyColorStyle") in COMPANY_COLOR_STYLES:
+        cur["companyColorStyle"] = data["companyColorStyle"]
     user_dir(uid).mkdir(parents=True, exist_ok=True)
     prefs_file(uid).write_text(json.dumps(cur, indent=2), encoding="utf-8")
 
@@ -972,7 +987,7 @@ class Handler(BaseHTTPRequestHandler):
         if WEB_DIR.resolve() not in target.parents or not target.is_file():
             self._send(404, b"not found", "text/plain")
             return
-        shell = ("index.html", "app.js", "offline.js", "styles.css",
+        shell = ("index.html", "app.js", "offline.js", "shortcuts.js", "styles.css",
                  "manifest.webmanifest", "logo-wt.svg", "logo.png", "apple-touch-icon.png")
         digest = hashlib.md5()
         for name in shell:
@@ -982,7 +997,7 @@ class Handler(BaseHTTPRequestHandler):
         v = digest.hexdigest()[:8]
         assets = ["/", "/index.html"] + [
             "/%s?v=%s" % (name, v) for name in
-            ("app.js", "offline.js", "styles.css", "manifest.webmanifest",
+            ("app.js", "offline.js", "shortcuts.js", "styles.css", "manifest.webmanifest",
              "logo-wt.svg", "logo.png", "apple-touch-icon.png")]
         js = target.read_text(encoding="utf-8")
         js = js.replace("__SW_VERSION__", v).replace("__SW_ASSETS__", json.dumps(assets))

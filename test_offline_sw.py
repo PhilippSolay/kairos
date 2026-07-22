@@ -54,7 +54,7 @@ class ServiceWorkerInjection(unittest.TestCase):
         assets = json.loads(m2.group(1))
         self.assertIn("/", assets)             # navigation start_url
         self.assertIn("/index.html", assets)
-        for shell in ("/app.js", "/offline.js", "/styles.css", "/manifest.webmanifest"):
+        for shell in ("/app.js", "/offline.js", "/shortcuts.js", "/styles.css", "/manifest.webmanifest"):
             self.assertIn("%s?v=%s" % (shell, v), assets,
                           "%s must be precached at the deploy version" % shell)
 

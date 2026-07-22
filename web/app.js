@@ -265,6 +265,53 @@ function fillSelect(sel, pairs, current, placeholder) {
 // --- Company filter: icon toggle (Board + Matrix) --------------------------
 // Companies with a shipped icon in /icons. Others fall back to a text label.
 const COMPANY_ICONS = new Set(["all", "atmosa", "personal", "studiosolay", "trueself"]);
+// Curated company colour palette — low-arousal, warm clay family, consistent lightness.
+// Offered in the Categories colour picker; users may also pick any custom colour.
+// (Stats keeps its own COMPANY_PALETTE below for the deterministic by-order fallback.)
+const CO_SWATCHES = [
+  { nm: "Terracotta", hx: "#C56A4E" }, { nm: "Clay",   hx: "#D97757" }, { nm: "Amber",  hx: "#D6A75C" },
+  { nm: "Ochre",      hx: "#C79468" }, { nm: "Olive",  hx: "#A0A25E" }, { nm: "Sage",   hx: "#8AAE7F" },
+  { nm: "Pine",       hx: "#5F9E88" }, { nm: "Teal",   hx: "#5E9DA8" }, { nm: "Sky",    hx: "#7BA0C4" },
+  { nm: "Indigo",     hx: "#8790CE" }, { nm: "Plum",   hx: "#B085BE" }, { nm: "Rose",   hx: "#CE8095" },
+];
+const COMPANY_COLOR_STYLES = new Set(["dot", "bar", "outline", "tint"]);   // keep in sync with kiros_web.py
+// Set the card's colour var + gate class from its company; also tag the company for live re-colouring.
+function applyCoColor(card, t) {
+  card.dataset.company = t.company || "";
+  const co = companyColor(t.company);
+  if (co) { card.style.setProperty("--co", co); card.classList.add("has-co"); }
+}
+// The colour cue treatment is global; the body attribute drives the per-treatment CSS.
+function applyCompanyColorStyle(style) {
+  document.body.dataset.cocolor = COMPANY_COLOR_STYLES.has(style) ? style : "dot";
+}
+// Re-colour already-rendered cards for one company after its colour changes (no full re-render).
+function recolorCompanyCards(label) {
+  const co = companyColor(label);
+  document.querySelectorAll(".t-card, .b-card").forEach((card) => {
+    if (card.dataset.company !== label) return;
+    if (co) { card.style.setProperty("--co", co); card.classList.add("has-co"); }
+    else { card.style.removeProperty("--co"); card.classList.remove("has-co"); }
+  });
+}
+// Treatment selector (Categories panel) — reflect + persist the global colour style.
+function syncColorStyleUI() {
+  const cur = uiPrefs.companyColorStyle || "dot";
+  document.querySelectorAll("#costyle-seg .seg-btn").forEach((b) => b.classList.toggle("on", b.dataset.costyle === cur));
+}
+function initColorStyleSeg() {
+  const seg = document.querySelector("#costyle-seg");
+  if (!seg) return;
+  seg.querySelectorAll(".seg-btn").forEach((b) => {
+    b.onclick = () => {
+      const style = b.dataset.costyle;
+      uiPrefs.companyColorStyle = style;
+      applyCompanyColorStyle(style);
+      saveUiPrefs({ companyColorStyle: style });
+      syncColorStyleUI();
+    };
+  });
+}
 // Symbol library for company/context icons (Feather-style; inherit currentColor).
 const ICON_PATHS = {
   briefcase: '<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>',
@@ -366,6 +413,29 @@ function buildIconPicker(pickEl, current, onPick) {
   };
   up.appendChild(file);
   pickEl.appendChild(up);
+}
+
+// Shared colour picker: curated palette swatches + a custom colour tile + a "no colour" clear tile.
+function buildColorPicker(pickEl, current, onPick) {
+  pickEl.innerHTML = "";
+  const cur = (current || "").toLowerCase();
+  CO_SWATCHES.forEach((c) => {
+    const b = el("button", "co-sw" + (cur === c.hx.toLowerCase() ? " on" : ""));
+    b.type = "button"; b.title = c.nm; b.style.background = c.hx;
+    b.onclick = () => onPick(c.hx);
+    pickEl.appendChild(b);
+  });
+  const lbl = el("label", "co-sw co-sw-custom");
+  lbl.title = "Custom colour";
+  const inp = document.createElement("input");
+  inp.type = "color"; inp.value = current || "#D97757";
+  inp.oninput = () => onPick(inp.value);
+  lbl.appendChild(inp);
+  pickEl.appendChild(lbl);
+  const clr = el("button", "co-sw co-sw-clear" + (cur ? "" : " on"), "⊘");
+  clr.type = "button"; clr.title = "No colour";
+  clr.onclick = () => onPick("");
+  pickEl.appendChild(clr);
 }
 // Render an "All" + per-company icon toggle into `sel`, wired to mutate `state.company`.
 function buildCompanyToggle(sel, state, onChange) {
@@ -530,6 +600,7 @@ function cardBody(t, showStatus, showEffort) {
   const overdue = t.due && t.due < mg.date ? "due-over" : "";
   const section = (t.frontName || t.front || "").split("—")[0].trim();
   const crumbs = [t.company, section].filter(Boolean).map(esc).join(" · ");
+  const coDot = t.company ? `<span class="co-dot" aria-hidden="true"></span>` : "";   // colour cue (shown by CSS only in "dot" style + has-co)
   const flag = t.avoidance > 0.3 ? ` <span class="t-flag" title="circling back">↻</span>` : "";
   const link = isWebUrl(t.url) ? ` <a class="t-link" href="${esc(t.url)}" target="_blank" rel="noopener" title="Open source ↗" onclick="event.stopPropagation()">↗</a>` : "";
   const proj = t.group ? `<span class="t-proj">${esc(t.group)}</span><span class="t-sep">|</span>` : "";
@@ -538,7 +609,7 @@ function cardBody(t, showStatus, showEffort) {
   const status = showStatus ? `<span class="lane lane-${t.lane}">${esc(laneLabel(t.lane))}</span>` : "";
   return `
     <div class="t-main">
-      ${crumbs ? `<div class="t-crumbs">${crumbs}</div>` : ""}
+      ${crumbs ? `<div class="t-crumbs">${coDot}${crumbs}</div>` : ""}
       <div class="t-line">${proj}<span class="t-task">${esc(t.title)}</span>${flag}${link}</div>
     </div>
     <div class="t-side">${status}<span class="t-prio" title="Priority score">${t.score ?? "·"}</span>${effort}${due}</div>`;
@@ -546,6 +617,7 @@ function cardBody(t, showStatus, showEffort) {
 function taskCard(t) {
   const card = el("div", "t-card");
   card.innerHTML = cardBody(t, true);
+  applyCoColor(card, t);
   card.onclick = () => openEditor(t);
   return card;
 }
@@ -1079,7 +1151,12 @@ let statsRange = "week";
 
 // Earthy palette — company gets a stable color by its order in the legend.
 const COMPANY_PALETTE = ["#D97757", "#8AAE7F", "#C79468", "#7E9CC2", "#B98AC7", "#D9B557"];
+// A company's colour: the user's explicit choice (Categories) wins everywhere. Otherwise
+// Stats falls back to a stable hue by order (`companies` passed); cards show no cue ("").
 function companyColor(name, companies) {
+  const explicit = name && (uiPrefs.companyColors || {})[name];
+  if (explicit) return explicit;
+  if (!companies) return "";
   const i = companies.indexOf(name);
   return COMPANY_PALETTE[(i < 0 ? companies.length : i) % COMPANY_PALETTE.length];
 }
@@ -1258,7 +1335,7 @@ function toastAction(msg, label, fn) {
 
 // --- Wiring -----------------------------------------------------------------
 // --- Structure (companies & projects) --------------------------------------
-function openStructure() { renderStructure(); $("#structure").hidden = false; }
+function openStructure() { renderStructure(); syncColorStyleUI(); $("#structure").hidden = false; }
 function closeStructure() { $("#structure").hidden = true; }
 
 function renderStructure() {
@@ -1286,7 +1363,23 @@ function renderStructure() {
       renderStructure();
       refreshCompanyToggles();      // show the new icon in the nav
     });
-    icoBtn.onclick = () => { picker.hidden = !picker.hidden; };
+    const curColor = companyColor(company);
+    const colorBtn = el("button", "struct-co-color" + (curColor ? "" : " empty"));
+    colorBtn.type = "button";
+    colorBtn.title = curColor ? "Change colour" : "Set colour";
+    if (curColor) colorBtn.style.setProperty("--co", curColor);
+    const colorPick = el("div", "struct-colorpick");
+    colorPick.hidden = true;
+    buildColorPicker(colorPick, curColor, (val) => {
+      const colors = { ...(uiPrefs.companyColors || {}) };
+      if (val) colors[company] = val; else delete colors[company];
+      uiPrefs.companyColors = colors;
+      saveUiPrefs({ companyColors: colors });
+      recolorCompanyCards(company);
+      renderStructure();
+    });
+    icoBtn.onclick = () => { picker.hidden = !picker.hidden; colorPick.hidden = true; };
+    colorBtn.onclick = () => { colorPick.hidden = !colorPick.hidden; picker.hidden = true; };
     const nameIn = document.createElement("input");
     nameIn.className = "struct-co-name-in";
     nameIn.value = company;
@@ -1296,8 +1389,8 @@ function renderStructure() {
     const coDel = el("button", "struct-co-del", "×");
     coDel.type = "button"; coDel.title = "Remove company";
     coDel.onclick = () => removeCompany(company);
-    head.append(icoBtn, nameIn, coDel);
-    sec.append(head, picker);
+    head.append(icoBtn, colorBtn, nameIn, coDel);
+    sec.append(head, picker, colorPick);
     groups[company].forEach((f) => {
       const row = el("div", "struct-proj");
       const nameIn = document.createElement("input");
@@ -1358,6 +1451,8 @@ function deleteProject(code, name) {
 function renameCompany(oldName, newName) {
   const icons = { ...(uiPrefs.companyIcons || {}) };
   if (icons[oldName]) { icons[newName] = icons[oldName]; delete icons[oldName]; uiPrefs.companyIcons = icons; saveUiPrefs({ companyIcons: icons }); }
+  const colors = { ...(uiPrefs.companyColors || {}) };
+  if (colors[oldName]) { colors[newName] = colors[oldName]; delete colors[oldName]; uiPrefs.companyColors = colors; saveUiPrefs({ companyColors: colors }); }
   structurePost("/api/company/rename", { old: oldName, new: newName }, "Company renamed.");
 }
 // Promise-based replacement for window.confirm on irreversible actions: clear
@@ -1408,6 +1503,8 @@ async function removeCompany(name) {
   if (!ok) return;
   const icons = { ...(uiPrefs.companyIcons || {}) };
   if (icons[name]) { delete icons[name]; uiPrefs.companyIcons = icons; saveUiPrefs({ companyIcons: icons }); }
+  const colors = { ...(uiPrefs.companyColors || {}) };
+  if (colors[name]) { delete colors[name]; uiPrefs.companyColors = colors; saveUiPrefs({ companyColors: colors }); }
   structurePost("/api/company/delete", { name }, "Company removed.");
 }
 function refreshCompanyToggles() {
@@ -1693,6 +1790,7 @@ async function undoComplete(t) {
 function boardCard(t, opts = {}) {
   const card = el("div", "b-card");
   card.innerHTML = cardBody(t, false, opts.effort);   // status hidden on the board — the column IS the status
+  applyCoColor(card, t);
   if (opts.drag === false) card.classList.add("b-static");
   if (!t.done) addDoneButton(card, t);   // hover-reveal complete affordance (desktop); swipe covers touch
   makeCardDraggable(card, t, { noDrag: opts.drag === false });
@@ -2129,11 +2227,71 @@ bdSearchInput.oninput = (e) => { boardFilter.q = e.target.value; renderBoard(); 
 bdSearchInput.onkeydown = (e) => { if (e.key === "Escape") { clearBoardSearch(); setSearchOpen(false); bdSearchInput.blur(); } };
 bdSearchInput.onblur = () => { if (!bdSearchInput.value) setSearchOpen(false); };
 document.addEventListener("click", () => document.querySelectorAll(".mg-dd").forEach(closeDD));
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
+
+// --- Global keyboard shortcuts --------------------------------------------
+// Single-key, no-modifier shortcuts for power use. They fire only when you're
+// not typing in a field and no modifier is held, so browser/OS chords (Cmd+1,
+// Ctrl+L, …) stay untouched. Esc always closes the topmost overlay, even when
+// shortcuts are toggled off — that's basic dialog dismissal, not a binding.
+const SHORTCUTS_KEY = "kiros.shortcuts";
+let shortcutsOn = localStorage.getItem(SHORTCUTS_KEY) !== "0";   // default on
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+function anyDropdownOpen() { return !!document.querySelector(".mg-dd .mg-dd-menu:not([hidden])"); }
+function editorOpen() { return !$("#editor").hidden; }
+// The settings-style modals share the .editor shell; #confirm is excluded — it runs its own Esc handler.
+function settingsModalOpen() {
+  return document.querySelector("#appearance:not([hidden]), #profile:not([hidden]), #timely:not([hidden]), #structure:not([hidden]), #shortcuts:not([hidden])");
+}
+// A layer that should suppress view/action keys (the editor is handled separately, before this is called).
+function overlayBlocking() {
+  return !!settingsModalOpen() || !$("#onboarding").hidden || !!document.querySelector(".account-menu.open");
+}
+
+function openShortcuts() { const cb = $("#sc-enabled"); if (cb) cb.checked = shortcutsOn; $("#shortcuts").hidden = false; }
+function closeShortcuts() { $("#shortcuts").hidden = true; }
+
+function focusBoardSearch() {
+  if (viewFromHash() !== "board") { location.hash = "board"; setTimeout(() => setSearchOpen(true), 60); }  // let hashchange→switchView run first
+  else setSearchOpen(true);
+}
+
+// Esc: dismiss the topmost overlay, innermost first. Returns true if it consumed the press.
+function handleEscape() {
   const tips = $("#ed-tips");
-  if (tips.classList.contains("show")) { tips.classList.remove("show"); return; }
-  document.querySelectorAll(".mg-dd").forEach(closeDD);
+  if (tips.classList.contains("show")) { tips.classList.remove("show"); return true; }
+  if (anyDropdownOpen()) { document.querySelectorAll(".mg-dd").forEach(closeDD); return true; }
+  if (editorOpen()) { closeEditor(); return true; }
+  const modal = settingsModalOpen();
+  if (modal) { modal.hidden = true; return true; }
+  if (bdSearch.classList.contains("open")) { clearBoardSearch(); setSearchOpen(false); return true; }
+  const am = $("#account-menu");
+  if (am && am.classList.contains("open")) { am.classList.remove("open"); return true; }
+  return false;
+}
+
+// Thin dispatcher: kirosShortcuts.decide() (pure, unit-tested in shortcuts.test.js)
+// owns the decision table; here we only snapshot DOM state and run the action.
+document.addEventListener("keydown", (e) => {
+  const action = kirosShortcuts.decide(
+    { key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, typing: isTypingTarget(e.target) },
+    { confirmOpen: !$("#confirm").hidden, shortcutsOn, editorOpen: editorOpen(), overlayBlocking: overlayBlocking(), view: viewFromHash() }
+  );
+  if (!action) return;
+  if (action.type === "escape") { handleEscape(); return; }   // no preventDefault — mirrors native Esc dismissal
+  e.preventDefault();
+  switch (action.type) {
+    case "edStep": edStep(action.delta); break;
+    case "help":   openShortcuts(); break;
+    case "nav":    location.hash = action.view; break;
+    case "new":    openEditor(null); break;
+    case "search": focusBoardSearch(); break;
+    case "runNow": runNow(); break;
+  }
 });
 
 document.querySelectorAll("#stats-range .seg-btn").forEach((b) => b.onclick = () => {
@@ -2156,6 +2314,21 @@ document.querySelectorAll("#today-sort .seg-btn").forEach((b) => {
 $("#account-structure").onclick = openStructure;
 $("#company-form").onsubmit = (e) => { e.preventDefault(); addCompany(e.target.coname.value); e.target.coname.value = ""; };
 document.querySelectorAll("[data-sclose]").forEach((b) => b.onclick = closeStructure);
+initColorStyleSeg();
+
+// Keyboard shortcuts: menu opens the cheat-sheet (click bubbles → account menu closes); toggle persists locally.
+$("#account-shortcuts").onclick = openShortcuts;
+document.querySelectorAll("#shortcuts [data-kclose]").forEach((b) => b.onclick = closeShortcuts);
+{
+  const cb = $("#sc-enabled");
+  if (cb) {
+    cb.checked = shortcutsOn;
+    cb.onchange = () => {
+      shortcutsOn = cb.checked;
+      try { localStorage.setItem(SHORTCUTS_KEY, shortcutsOn ? "1" : "0"); } catch (e) {}
+    };
+  }
+}
 
 document.querySelectorAll(".picker-row").forEach((row) => {
   row.querySelectorAll(".chip").forEach((chip) => {
@@ -2181,7 +2354,7 @@ $("#capture").onsubmit = (e) => {
 
 // --- Appearance: theme / accent / background image -------------------------
 const ACCENTS = ["#D97757", "#E0A458", "#8AAE7F", "#6C8EBF", "#9B7EBD", "#C97B91"];
-let uiPrefs = { theme: "system", accent: "", bgColor: "", bgImage: null, bgOpacity: 0.2, companyIcons: {}, laneLabels: {} };
+let uiPrefs = { theme: "system", accent: "", bgColor: "", bgImage: null, bgOpacity: 0.2, companyIcons: {}, laneLabels: {}, companyColors: {}, companyColorStyle: "dot" };
 
 function resolveTheme(pref) {
   return pref === "system"
@@ -2321,6 +2494,7 @@ function applyUiPrefs(p) {
   applyAccent(uiPrefs.accent || "");
   applyBgColor(uiPrefs.bgColor || "");
   applyBg(uiPrefs.bgImage, uiPrefs.bgOpacity);
+  applyCompanyColorStyle(uiPrefs.companyColorStyle || "dot");
   syncAppearanceUI();
 }
 // Profile (name / password / deactivate). Raw fetch so we can surface the server's error text.

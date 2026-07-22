@@ -268,5 +268,49 @@ class TestIconGC(unittest.TestCase):
         self.assertTrue((d / "dddddd.svg").exists())
 
 
+class TestCompanyColors(unittest.TestCase):
+    """Boundary validation for the per-company colour prefs (values feed a CSS var)."""
+
+    def setUp(self):
+        import kiros_web
+        self.kw = kiros_web
+        self.tmp = tempfile.mkdtemp()
+        self._orig = kiros_web.USERS_DIR
+        kiros_web.USERS_DIR = Path(self.tmp) / "users"
+
+    def tearDown(self):
+        self.kw.USERS_DIR = self._orig
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_valid_colors_stored_lowercased(self):
+        kw, uid = self.kw, "u1"
+        kw.save_prefs(uid, {"companyColors": {"Acme": "#D97757", "Home": "#5e9da8"}})
+        self.assertEqual(kw.load_prefs(uid)["companyColors"], {"Acme": "#d97757", "Home": "#5e9da8"})
+
+    def test_malformed_colors_dropped(self):
+        kw, uid = self.kw, "u2"
+        kw.save_prefs(uid, {"companyColors": {
+            "ok": "#abc123",          # kept
+            "short": "#fff",          # 3-digit not allowed → dropped
+            "noHash": "d97757",       # missing # → dropped
+            "js": "red; }body{x:1",   # injection attempt → dropped
+            "num": 123,               # non-string → dropped
+        }})
+        self.assertEqual(kw.load_prefs(uid)["companyColors"], {"ok": "#abc123"})
+
+    def test_non_dict_colors_reset_to_empty(self):
+        kw, uid = self.kw, "u3"
+        kw.save_prefs(uid, {"companyColors": ["#ffffff"]})
+        self.assertEqual(kw.load_prefs(uid)["companyColors"], {})
+
+    def test_color_style_whitelist(self):
+        kw, uid = self.kw, "u4"
+        self.assertEqual(kw.load_prefs(uid)["companyColorStyle"], "dot")   # default
+        kw.save_prefs(uid, {"companyColorStyle": "outline"})
+        self.assertEqual(kw.load_prefs(uid)["companyColorStyle"], "outline")
+        kw.save_prefs(uid, {"companyColorStyle": "rainbow"})              # invalid → ignored
+        self.assertEqual(kw.load_prefs(uid)["companyColorStyle"], "outline")
+
+
 if __name__ == "__main__":
     unittest.main()

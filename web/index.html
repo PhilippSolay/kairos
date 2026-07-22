@@ -113,6 +113,7 @@
             <button id="account-profile" class="account-item" type="button" role="menuitem">Profile</button>
             <button id="account-appearance" class="account-item" type="button" role="menuitem">Appearance</button>
             <button id="account-structure" class="account-item" type="button" role="menuitem">Categories</button>
+            <button id="account-shortcuts" class="account-item" type="button" role="menuitem">Keyboard shortcuts</button>
             <a id="account-admin" href="/admin" class="account-item" role="menuitem" hidden>Admin dashboard</a>
             <button id="account-logout" class="account-item" type="button" role="menuitem">Log out</button>
           </div>
@@ -441,7 +442,60 @@
         <input name="coname" class="in" type="text" autocomplete="off" placeholder="New company / context" />
         <button class="primary" type="submit">Add</button>
       </form>
+      <div class="struct-costyle">
+        <span class="struct-costyle-lbl">Colour style</span>
+        <div id="costyle-seg" class="seg costyle-seg" role="group" aria-label="Company colour style">
+          <button type="button" class="seg-btn" data-costyle="dot">Dot</button>
+          <button type="button" class="seg-btn" data-costyle="bar">Left bar</button>
+          <button type="button" class="seg-btn" data-costyle="outline">Outline</button>
+          <button type="button" class="seg-btn" data-costyle="tint">Tint</button>
+        </div>
+      </div>
       <div id="struct-list" class="struct-list"></div>
+    </div>
+  </div>
+
+  <!-- Keyboard shortcuts cheat-sheet + enable toggle -->
+  <div id="shortcuts" class="editor" hidden>
+    <div class="editor-scrim" data-kclose></div>
+    <div class="editor-panel">
+      <div class="editor-head">
+        <h2>Keyboard shortcuts</h2>
+        <button type="button" class="editor-x" data-kclose aria-label="Close">✕</button>
+      </div>
+      <div class="appear">
+        <label class="sc-toggle">
+          <input type="checkbox" id="sc-enabled" />
+          <span>Enable keyboard shortcuts</span>
+        </label>
+        <p class="appear-meta">Single keys fire when you're not typing in a field. <kbd>Esc</kbd> always closes dialogs, even with shortcuts off.</p>
+        <section>
+          <h3>Navigate</h3>
+          <div class="sc-list">
+            <div class="sc-row"><span class="sc-label">Today</span><span class="sc-keys"><kbd>1</kbd></span></div>
+            <div class="sc-row"><span class="sc-label">Board</span><span class="sc-keys"><kbd>2</kbd></span></div>
+            <div class="sc-row"><span class="sc-label">Matrix</span><span class="sc-keys"><kbd>3</kbd></span></div>
+            <div class="sc-row"><span class="sc-label">Next</span><span class="sc-keys"><kbd>4</kbd></span></div>
+            <div class="sc-row"><span class="sc-label">Stats</span><span class="sc-keys"><kbd>5</kbd></span></div>
+          </div>
+        </section>
+        <section>
+          <h3>Do</h3>
+          <div class="sc-list">
+            <div class="sc-row"><span class="sc-label">New task</span><span class="sc-keys"><kbd>N</kbd></span></div>
+            <div class="sc-row"><span class="sc-label">Search tasks</span><span class="sc-keys"><kbd>/</kbd></span></div>
+            <div class="sc-row"><span class="sc-label">Give me one thing <em>(on Next)</em></span><span class="sc-keys"><kbd>Enter</kbd></span></div>
+            <div class="sc-row"><span class="sc-label">This cheat-sheet</span><span class="sc-keys"><kbd>?</kbd></span></div>
+          </div>
+        </section>
+        <section>
+          <h3>In the task editor</h3>
+          <div class="sc-list">
+            <div class="sc-row"><span class="sc-label">Previous / next task</span><span class="sc-keys"><kbd>←</kbd><kbd>→</kbd></span></div>
+            <div class="sc-row"><span class="sc-label">Close</span><span class="sc-keys"><kbd>Esc</kbd></span></div>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 
@@ -462,6 +516,7 @@
 
   <div id="toast" class="toast"></div>
   <script src="/offline.js"></script>
+  <script src="/shortcuts.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
