@@ -68,6 +68,12 @@ TODAY_DEFAULT_N = 3
 TODAY_SCREEN_N = 5
 SESSION_MAX_AGE = 60 * 60 * 24 * 30
 MAX_BODY = 1 << 20                                # reject request bodies larger than 1 MiB
+# Field caps for interactive writes — the sizes the ingest path already enforces. Every
+# one of these fields lands in the board, and the board is copied on each write (50
+# snapshots), so without a cap a single request could add ~1 MiB fifty times over.
+MAX_TASK_TITLE = 500                              # chars: task name, capture text
+MAX_NAME = 120                                    # chars: company, category, project, delegate
+MAX_TASK_URL = 2000                               # chars: a task's source link
 
 # --- SolWhisper ingest (POST /api/ingest/tasks) limits ------------------------
 MAX_INGEST_TASKS = 50                             # tasks per ingest call
@@ -286,6 +292,15 @@ def normalize_est(v) -> str:
 
 def effort_of(est) -> float:
     return kiros.EST_EFFORT[normalize_est(est)]
+
+
+def too_long(checks):
+    """The first over-long field among (label, value, limit) checks, as a message fit
+    to show the user — or None when every value is within its limit."""
+    for label, value, limit in checks:
+        if len(value) > limit:
+            return "%s is too long (max %d characters)." % (label, limit)
+    return None
 
 
 # --- Ingest payload normalization (never trust the payload) -------------------
@@ -890,6 +905,14 @@ class Handler(BaseHTTPRequestHandler):
     def _board(self, uid: str):
         return kiros.parse_board(board_file(uid).read_text(encoding="utf-8"))
 
+    def _rejects_long(self, *checks) -> bool:
+        """Answer 400 with a clear message when a (label, value, limit) field is over
+        its cap. True means the request has been answered — the caller just returns."""
+        problem = too_long(checks)
+        if problem:
+            self._json({"ok": False, "error": problem}, 400)
+        return bool(problem)
+
     # -- GET --
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -1219,7 +1242,9 @@ class Handler(BaseHTTPRequestHandler):
         # Board mutations: serialized per-user + snapshotted first (see board_guard).
         with board_guard(uid):
             if path == "/api/capture":
-                self._json({"ok": kiros.add_capture(bp, str(body.get("text", "")))})
+                text = str(body.get("text", ""))
+                if not self._rejects_long(("Capture", text, MAX_TASK_TITLE)):
+                    self._json({"ok": kiros.add_capture(bp, text)})
             elif path == "/api/complete":
                 self._complete(uid, bp, body)
             elif path == "/api/task/save":
@@ -1238,9 +1263,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": kiros.reorder_section(bp, lane, order)})
             elif path == "/api/company/save":
                 name = str(body.get("name", "")).strip()
-                self._json({"ok": bool(name) and kiros.add_company(bp, name)})
+                if not self._rejects_long(("Company name", name, MAX_NAME)):
+                    self._json({"ok": bool(name) and kiros.add_company(bp, name)})
             elif path == "/api/company/rename":
-                self._json({"ok": kiros.rename_company(bp, str(body.get("old", "")), str(body.get("new", "")))})
+                new = str(body.get("new", "")).strip()
+                if not self._rejects_long(("Company name", new, MAX_NAME)):
+                    self._json({"ok": kiros.rename_company(bp, str(body.get("old", "")), new)})
             elif path == "/api/company/delete":
                 self._json({"ok": kiros.remove_company(bp, str(body.get("name", "")))})
             elif path == "/api/examples/clear":
@@ -1337,6 +1365,10 @@ class Handler(BaseHTTPRequestHandler):
         if lane not in kiros.LANES:          # it names the section to write under — never free text
             self._json({"ok": False, "error": "unknown lane"}, 400)
             return
+        if self._rejects_long(("Task name", task.title, MAX_TASK_TITLE), ("Project", task.group, MAX_NAME),
+                              ("Delegate", task.delegate, MAX_NAME), ("Category", task.front, MAX_NAME),
+                              ("Energy", task.energy, MAX_NAME), ("Link", task.url, MAX_TASK_URL)):
+            return
         task = dataclasses.replace(task, done=(lane == "done"))
         # The description sidecar is keyed by URL (built for imported tasks). A manually
         # created task has no URL, so its notes would be dropped. Give a URL-less task that
@@ -1373,6 +1405,8 @@ class Handler(BaseHTTPRequestHandler):
         if not name or not company:
             self._json({"ok": False, "error": "name and company required"}, 400)
             return
+        if self._rejects_long(("Category name", name, MAX_NAME), ("Company name", company, MAX_NAME)):
+            return
         board = self._board(uid)
         try:
             imp = int(body.get("importance", 3))
@@ -1384,10 +1418,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _front_update(self, bp: str, body: dict) -> None:
         imp, urg, nm = body.get("importance"), body.get("urgency"), body.get("name")
+        name = str(nm).strip() if nm else None
+        if self._rejects_long(("Category name", name or "", MAX_NAME)):
+            return
         ok = kiros.update_front(bp, str(body.get("code", "")),
                                 importance=int(imp) if imp is not None else None,
                                 urgency=int(urg) if urg is not None else None,
-                                name=str(nm).strip() if nm else None)
+                                name=name)
         self._json({"ok": ok})
 
     # -- Ingest (bearer auth; never mutates taxonomy; idempotent by url) --

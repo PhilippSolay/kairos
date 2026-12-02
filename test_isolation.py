@@ -396,6 +396,47 @@ class TestInputHardening(_ServerCase):
         self.assertNotIn("DATE:9999", feed)
         self.assertNotIn("DATE:0001", feed)
 
+    def test_overlong_fields_are_rejected_with_a_clear_message(self):
+        name, title, link = "n" * 121, "t" * 501, "https://x.co/" + "u" * 2000
+        ok_task = {"title": "fine", "front": "PR-HOME"}
+        cases = [
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "title": title}}, "Task name"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "group": name}}, "Project"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "delegate": name}}, "Delegate"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "front": name}}, "Category"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "energy": name}}, "Energy"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "url": link}}, "Link"),
+            ("/api/capture", {"text": title}, "Capture"),
+            ("/api/company/save", {"name": name}, "Company name"),
+            ("/api/company/rename", {"old": "Personal", "new": name}, "Company name"),
+            ("/api/project/save", {"company": "Personal", "name": name}, "Category name"),
+            ("/api/project/save", {"company": name, "name": "Cat"}, "Company name"),
+            ("/api/front/update", {"code": "PR-HOME", "name": name}, "Category name"),
+        ]
+        shape = self._shape()
+        for path, payload, label in cases:
+            status, body = self.client.post(path, payload)
+            self.assertEqual(status, 400, "%s (%s)" % (path, label))
+            self.assertFalse(body["ok"])
+            self.assertIn(label + " is too long (max ", body["error"])
+        self.assertEqual(self._shape(), shape)                  # nothing was written
+
+    def test_fields_exactly_at_the_limit_are_accepted(self):
+        c = self.client
+        lines, tasks, fronts, companies = self._shape()
+        status, body = c.post("/api/task/save", {"lane": "active", "fields": {
+            "title": "t" * 500, "front": "PR-HOME", "group": "g" * 120,
+            "url": "https://x.co/" + "u" * (2000 - len("https://x.co/"))}})
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertEqual(c.post("/api/company/save", {"name": "c" * 120})[1]["ok"], True)
+        status, body = c.post("/api/project/save", {"company": "Personal", "name": "p" * 120})
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertEqual(c.post("/api/front/update", {"code": body["code"], "name": "q" * 120})[1]["ok"], True)
+        after = self._shape()
+        self.assertEqual((after[0], after[1]), (lines + 3, tasks + 1))
+        self.assertEqual(len(after[2]), len(fronts) + 1)
+        self.assertEqual(len(after[3]), len(companies) + 1)
+
     def test_structure_names_cannot_inject_lines(self):
         c = self.client
         for ch in ("\n", "\x85"):
