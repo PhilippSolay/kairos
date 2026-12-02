@@ -193,6 +193,28 @@ PUBLIC_ASSET_EXT = {".css", ".js", ".png", ".svg", ".ico", ".webmanifest", ".wof
 PUBLIC_PAGES = {"/login": "login.html", "/signup": "signup.html",
                 "/forgot": "forgot.html", "/reset": "reset.html"}
 
+# Content-Security-Policy, sent with every HTML page (see _serve_web_html). It fits the
+# app AS IT IS, so inline script and style have to stay allowed: index.html and
+# admin.html carry inline <script>/<style>, app.js renders two inline event handlers
+# (onerror / onclick) and a few style="" attributes, and Cloudflare, in front of
+# production, injects an inline bot-check script into the HTML it serves. What the
+# policy still enforces: scripts, styles, fonts, images and fetches only from this
+# origin (plus Google Fonts), no plugins, no <base> or form-action hijack, no framing.
+# The service worker and the manifest fall back to script-src / default-src ('self').
+# Dropping 'unsafe-inline' from script-src means moving those inline pieces out first.
+CSP = "; ".join((
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+))
+
 STORE = Store(DB_PATH)
 RATE = auth.RateLimiter()
 
@@ -1032,7 +1054,7 @@ class Handler(BaseHTTPRequestHandler):
             if p.exists() and ref in html:
                 v = hashlib.md5(p.read_bytes()).hexdigest()[:8]
                 html = html.replace(ref, "%s?v=%s" % (ref, v))
-        self._send(200, html.encode("utf-8"), "text/html")
+        self._send(200, html.encode("utf-8"), "text/html", extra=[("Content-Security-Policy", CSP)])
 
     def _serve_sw(self) -> None:
         # Inject the deploy's combined shell md5 into web/sw.js so a change to ANY

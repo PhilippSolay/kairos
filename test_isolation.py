@@ -546,6 +546,60 @@ class TestClientAddress(unittest.TestCase):
         self.assertEqual(self._ip(" , "), "10.0.0.9")
 
 
+class TestContentSecurityPolicy(_ServerCase):
+    """Every HTML page carries the CSP; the policy must keep allowing what the pages
+    actually load, or the app breaks silently in the browser."""
+
+    HTML_PAGES = ("index.html", "admin.html", "login.html", "signup.html", "forgot.html", "reset.html")
+
+    def _policy(self, headers: dict) -> dict:
+        """{directive: [sources]} from a response's Content-Security-Policy header."""
+        raw = headers.get("Content-Security-Policy", "")
+        return {part.split()[0]: part.split()[1:] for part in raw.split(";") if part.strip()}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.client = Client(cls.base)                                  # first signup = admin, so /admin serves
+        cls.client.post("/api/auth/signup",
+                        {"email": "csp@x.co", "name": "C", "password": "password1"}, with_csrf=False)
+
+    def test_html_pages_carry_the_policy(self):
+        c = self.client
+        public = self._policy(Client(self.base).get_raw("/login")[3])  # signed out
+        app, admin = self._policy(c.get_raw("/")[3]), self._policy(c.get_raw("/admin")[3])
+        self.assertEqual(public, app)
+        self.assertEqual(app, admin)
+        self.assertEqual(app["default-src"], ["'self'"])
+        self.assertEqual(app["object-src"], ["'none'"])
+        self.assertEqual(app["frame-ancestors"], ["'none'"])
+        self.assertEqual(app["base-uri"], ["'self'"])
+        self.assertEqual(app["form-action"], ["'self'"])
+        self.assertEqual(app["connect-src"], ["'self'"])
+        for directive, sources in app.items():                        # never a blanket allow
+            self.assertFalse({"*", "http:", "https:", "'unsafe-eval'"} & set(sources), directive)
+
+    def test_policy_allows_every_origin_the_pages_load_from(self):
+        import kiros_web
+        policy = self._policy({"Content-Security-Policy": kiros_web.CSP})
+        allowed = {s for sources in policy.values() for s in sources}
+        web = HERE / "web"
+        for page in self.HTML_PAGES:
+            html = (web / page).read_text(encoding="utf-8")
+            for origin in re.findall(r"""(?:href|src)=["'](https?://[^/"']+)""", html):
+                self.assertIn(origin, allowed, "%s loads from %s" % (page, origin))
+        # The font stylesheet (googleapis) pulls its font files from gstatic.
+        self.assertIn("https://fonts.googleapis.com", policy["style-src"])
+        self.assertIn("https://fonts.gstatic.com", policy["font-src"])
+
+    def test_json_and_icon_responses_keep_their_own_headers(self):
+        c = self.client
+        self.assertNotIn("Content-Security-Policy", c.get_raw("/api/me")[3])          # documents only
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>'
+        iid = c.post("/api/icon", {"svg": svg})[1]["id"]
+        self.assertIn("sandbox", c.get_raw("/api/icon/" + iid)[3]["Content-Security-Policy"])   # unchanged
+
+
 class TestCalendarFeed(unittest.TestCase):
     """The ICS feed is built from board text and free-form notes. Neither may break
     out of its content line. (No server; ics_for is pure.)"""
