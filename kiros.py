@@ -456,11 +456,14 @@ def cmd_review(board: Board, args, today: date) -> None:
     print("\n  For each: do / delegate / defer / DELETE. Be ruthless. Then set the active 3.\n")
 
 
-_ONELINE = re.compile(r"[\r\n\t]+")
+# Tab, plus EVERY character str.splitlines() breaks on — the board is read back with
+# splitlines(), so \v \f \x1c-\x1e \x85 U+2028 U+2029 end a line just like \n does.
+_ONELINE = re.compile(r"[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+")
 
 
 def _oneline(s: str) -> str:
-    """Collapse newlines/tabs/CR to a single space. The board is one task per line;
+    """Collapse newlines/tabs/CR — and every other character that ends a line — to
+    a single space. The board is one task per line;
     an embedded newline would split a task into a corrupt fragment (losing its meta)
     and orphan the tail. This is the write-boundary guard against that — the UI's
     single-line <input> already strips newlines, but a crafted/buggy API call must

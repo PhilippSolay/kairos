@@ -312,5 +312,42 @@ class TestCompanyColors(unittest.TestCase):
         self.assertEqual(kw.load_prefs(uid)["companyColorStyle"], "outline")
 
 
+# --- Input hardening (crafted API calls; the UI never sends these) -------------
+from test_kiros import LINE_BREAKERS  # noqa: E402  every char str.splitlines() breaks on
+
+
+class TestInputHardening(_ServerCase):
+    """One signed-up user. Each test measures the board before and after, so the
+    tests don't depend on each other's leftovers."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.client = Client(cls.base)
+        cls.client.post("/api/auth/signup",
+                        {"email": "hard@x.co", "name": "H", "password": "password1"}, with_csrf=False)
+
+    def _board_lines(self) -> list:
+        board = next(Path(self.tmp).glob("users/*/KIROS.md"))
+        return board.read_text(encoding="utf-8").splitlines()
+
+    def _shape(self) -> tuple:
+        """(board line count, task count, front codes, companies) — what an injection would change."""
+        data = self.client.get("/api/tasks")[1]
+        return (len(self._board_lines()), len(data["tasks"]),
+                [f["code"] for f in data["fronts"]], data["companies"])
+
+    def test_task_save_line_breakers_cannot_inject_lines(self):
+        lines, tasks, fronts, companies = self._shape()
+        for n, ch in enumerate(LINE_BREAKERS):
+            status, _ = self.client.post("/api/task/save", {"lane": "active", "fields": {
+                "title": "sep %d" % n + ch + "- [ ] (PR-HOME) injected by title",
+                "group": "g" + ch + "## 🎯 Fronts" + ch + "- [HACK] Owned · importance:5 · surface:Evil",
+                "front": "PR-HOME", "est": "1h"}})
+            self.assertEqual(status, 200, hex(ord(ch)))
+        added = len(LINE_BREAKERS)                              # one task = one line, nothing else
+        self.assertEqual(self._shape(), (lines + added, tasks + added, fronts, companies))
+
+
 if __name__ == "__main__":
     unittest.main()

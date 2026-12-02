@@ -473,5 +473,64 @@ class Structure(unittest.TestCase):
         self.assertGreater(with_front.value, no_front.value)
 
 
+# --- Write-boundary hardening: user text must never split a board line ---------
+# The parser reads the board with str.splitlines(), so "a line break" means every
+# character THAT splits on — not just \n. Computed rather than listed, so a Python
+# that grows a new boundary fails here instead of quietly reopening the hole.
+LINE_BREAKERS = [chr(cp) for cp in range(0x110000) if len(("a" + chr(cp) + "b").splitlines()) > 1]
+INJECTED_TASK = "- [ ] (AT-BIZ) injected · est:1h"
+
+
+def _lines(path) -> list:
+    return Path(path).read_text(encoding="utf-8").splitlines()
+
+
+class OneLine(unittest.TestCase):
+    def test_known_separators_are_all_line_breakers(self):
+        # The ones the review named: \v \f \x1c-\x1e \x85 U+2028 U+2029 (plus \n, \r).
+        named = {"\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"}
+        self.assertEqual(named - set(LINE_BREAKERS), set())
+
+    def test_oneline_neutralises_every_line_breaker(self):
+        for ch in LINE_BREAKERS:
+            self.assertEqual(len(kiros._oneline("a" + ch + "b").splitlines()), 1, hex(ord(ch)))
+
+    def test_existing_collapse_behaviour_is_unchanged(self):
+        self.assertEqual(kiros._oneline("a\r\n\tb"), "a b")      # a run still becomes ONE space
+        self.assertEqual(kiros._oneline("plain text"), "plain text")
+        self.assertEqual(kiros._oneline(None), "")
+
+
+class TaskLineCannotBeSplit(unittest.TestCase):
+    def _tmp(self):
+        fh = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+        fh.write("# KIROS\n\n## 🔥 Active set\n\n## 🏁 Done\n")
+        fh.close()
+        return fh.name
+
+    def _assert_one_line_one_task(self, new_task, label):
+        path = self._tmp()
+        before = len(_lines(path))
+        add_task_line(path, "active", format_task_line(new_task))
+        self.assertEqual(len(_lines(path)), before + 1, label)            # one write = one line
+        board = parse_board(Path(path).read_text(encoding="utf-8"))
+        self.assertEqual(len(board.sections.get("active", [])), 1, label)
+        self.assertEqual(board.sections.get("done", []), [], label)
+
+    def test_no_text_field_can_inject_a_second_line(self):
+        for ch in LINE_BREAKERS:
+            payload = "x" + ch + INJECTED_TASK + ch + "## 🏁 Done" + ch + "- [x] also injected"
+            for fieldname in ("title", "front", "group", "delegate", "url"):
+                self._assert_one_line_one_task(Task(**{"title": "real", fieldname: payload}),
+                                               "%s via %s" % (fieldname, hex(ord(ch))))
+
+    def test_capture_stays_on_one_line(self):
+        for ch in LINE_BREAKERS:
+            path = self._tmp()
+            before = len(_lines(path))
+            self.assertTrue(add_capture(path, "thought" + ch + INJECTED_TASK))
+            self.assertEqual(len(_lines(path)), before + 3, hex(ord(ch)))  # new Inbox section: blank + heading + 1 line
+
+
 if __name__ == "__main__":
     unittest.main()
