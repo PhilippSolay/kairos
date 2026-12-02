@@ -89,13 +89,30 @@ class RateLimiter:
         self._hits: dict[str, list] = {}
         self._lock = threading.Lock()
 
-    def allow(self, key: str) -> bool:
+    def allow(self, key: str, *, count_denied: bool = True) -> bool:
+        """Record an attempt and say whether it is within the limit.
+
+        By default a denied attempt still counts — lockout semantics for login and
+        signup, where hammering while locked out should keep you locked out. Pass
+        `count_denied=False` for a quota: a refused attempt is not recorded, so
+        retrying too soon neither extends the window nor grows the list."""
         now = time.monotonic()
         with self._lock:
             recent = [t for t in self._hits.get(key, []) if now - t < self.window]
-            recent.append(now)
+            allowed = len(recent) < self.max_hits
+            if allowed or count_denied:
+                recent.append(now)
             self._hits[key] = recent
-            return len(recent) <= self.max_hits
+            return allowed
+
+    def refund(self, key: str) -> None:
+        """Give back the most recent recorded attempt for `key` — for a use this
+        limiter admitted but something further down (a second, shared limit) then
+        refused. Nothing recorded → nothing happens."""
+        with self._lock:
+            hits = self._hits.get(key)
+            if hits:
+                self._hits[key] = hits[:-1]
 
 
 # --- sessions ---------------------------------------------------------------

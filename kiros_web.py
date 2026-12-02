@@ -21,6 +21,7 @@ import re
 import shutil
 import sys
 import threading
+import traceback
 import webbrowser
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -31,6 +32,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import auth
+import braindump
 import kiros
 from store import Store
 
@@ -79,6 +81,49 @@ ENERGY_LEVELS = ("low", "med", "high")
 # Day-one stance: the extractor's importance/urgency are validated but NOT applied
 # (tasks inherit their front instead). Flip to True once the extraction is trusted.
 TRUST_INGEST_PRIORITY = False
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, "") or default))
+    except ValueError:
+        return default
+
+
+# --- Brain dump (POST /api/braindump) — dictate → Claude → Inbox ----------------
+# OFF unless KIROS_BRAINDUMP is "admin" (admins only) or "all" (every user). The
+# API key is the server's, so in a multi-user deploy "admin" keeps the spend yours.
+# See docs/braindump.md; the Claude-facing half lives in braindump.py.
+BRAINDUMP_MODE = os.environ.get("KIROS_BRAINDUMP", "").strip().lower()
+BRAINDUMP_RATE = auth.RateLimiter(max_hits=_env_int("KIROS_BRAINDUMP_RATE_MAX", 20),
+                                  window_seconds=60 * 60)     # sorts per user per hour
+# …and across ALL users together: in "all" mode anyone who can sign up can spend the
+# key, so the per-user quota alone does not bound the bill. This does.
+BRAINDUMP_GLOBAL_RATE = auth.RateLimiter(max_hits=_env_int("KIROS_BRAINDUMP_GLOBAL_MAX", 200),
+                                         window_seconds=60 * 60)
+BRAINDUMP_URL_PREFIX = braindump.URL_PREFIX                    # task url = <prefix>:<dump_id>:<idx>
+_DUMP_ID_RE = re.compile(r"[a-f0-9]{8,32}")                   # client-generated idempotency key (use fullmatch)
+BRAINDUMP_ROUTES = {                                          # POST path → Handler method
+    "/api/braindump": "_braindump",                           # sort a dump into Inbox tasks (calls Claude)
+    "/api/braindump/status": "_braindump_status",             # did this dump land? (free)
+    "/api/braindump/undo": "_braindump_undo",                 # take a dump back
+}
+# kind → (HTTP status, what the user is told). Upstream detail never leaves the server log.
+BRAINDUMP_ERRORS = {
+    "invalid": (400, "Nothing to sort — say or type something first."),
+    "too_long": (413, "That's a long one — split it into two dumps."),
+    "in_progress": (409, "Still sorting your last dump — give it a few seconds, then try again."),
+    "rate_limited": (429, "Brain dump has hit its hourly limit. Try again in a little while."),
+    "refused": (422, "Claude declined to sort this one. Reword it, or save it as one task."),
+    "truncated": (422, "Too much for one go — split the dump in two and try again."),
+    "storage": (500, "Couldn't save the tasks. Nothing was added — try again."),
+    "unconfigured": (503, "Brain dump isn't set up on this server yet."),
+    "busy": (503, "Claude is busy right now. Try again in a moment."),
+    "network": (503, "Couldn't reach Claude. Try again in a moment."),
+    "auth": (502, "Brain dump is misconfigured on the server (API key, billing or model)."),
+    "upstream": (502, "Claude couldn't process that. Try again."),
+    "malformed": (502, "Claude returned something unreadable. Try again."),
+}
 
 # Per-user starter board, written on first login if the user has no board yet.
 # A new user's first board is pre-filled with a small EXAMPLE set (cleared the
@@ -264,15 +309,26 @@ def load_descriptions(path: Path) -> dict:
         return {}
 
 
-def save_description(path: Path, url: str, text: str) -> None:
-    if not url:
+def save_descriptions(path: Path, texts: dict) -> None:
+    """Set several descriptions ({url: text}) in one read + one write. An empty
+    text removes that url's entry; entries without a url are ignored."""
+    texts = {url: text for url, text in texts.items() if url}
+    if not texts:
         return
     data = load_descriptions(path)
-    if text.strip():
-        data[url] = text
-    else:
-        data.pop(url, None)
-    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    for url, text in texts.items():
+        if text.strip():
+            data[url] = text
+        else:
+            data.pop(url, None)
+    # Encoded before anything is opened, and unencodable characters (a lone surrogate
+    # in a pasted note) dropped: write_text would truncate the file and THEN fail —
+    # losing every note the user has. Then swapped in atomically.
+    kiros.write_atomic(str(path), json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8", "ignore"))
+
+
+def save_description(path: Path, url: str, text: str) -> None:
+    save_descriptions(path, {url: text})
 
 
 def normalize_est(v) -> str:
@@ -315,10 +371,11 @@ def ingest_rank(value):
     return n if 1 <= n <= 5 else None
 
 
-def prepare_ingest_task(item, meeting_id: str, captured_at):
+def prepare_ingest_task(item, meeting_id: str, captured_at, url_prefix: str = "solwhisper"):
     """Validate + normalize one ingest task into a flat spec.
     Returns (spec, None) on success or (None, problem) on a hard validation error
-    so the caller can reject the whole batch before writing anything."""
+    so the caller can reject the whole batch before writing anything.
+    `url_prefix` namespaces the idempotency key (the brain dump uses its own)."""
     if not isinstance(item, dict):
         return None, "must be an object"
     title = kiros._oneline(str(item.get("title", ""))).strip()
@@ -349,8 +406,123 @@ def prepare_ingest_task(item, meeting_id: str, captured_at):
         "avoid": bool(item.get("avoid")),
         "added": ingest_date(captured_at) or date.today(),
         "description": str(item.get("description", "") or "")[:MAX_INGEST_DESC],
-        "url": "solwhisper:%s:%d" % (meeting_id, idx),
+        "url": "%s:%s:%d" % (url_prefix, meeting_id, idx),
     }, None
+
+
+def write_inbox_tasks(uid: str, board, prepared: list) -> tuple:
+    """File validated task specs (from prepare_ingest_task) into this user's Inbox.
+    Shared by the SolWhisper ingest and the brain dump — the one place extracted
+    tasks become board lines. Idempotent by url across EVERY lane incl. Done (a
+    re-POST of an already completed task is still a duplicate, not a fresh inbox
+    item), and it never creates a company or front: an unknown code simply leaves
+    the task uncategorised. MUST be called inside board_guard(uid), with `board`
+    read inside that same guard, so the dedupe can't race another writer.
+
+    The batch is ONE board write (and one sidecar write), so it lands whole or not
+    at all. Order: the LAST spec ends up on top of the Inbox, exactly as the
+    one-by-one top insertion this replaces did. Returns (created, skipped, results)."""
+    seen = {t.url for lst in board.sections.values() for t in lst if t.url}
+    lines, notes, results = [], {}, []
+    for spec in prepared:
+        url = spec["url"]
+        if url in seen:
+            results.append({"idx": spec["idx"], "status": "duplicate", "url": url})
+            continue
+        code = kiros.resolve_front(board, spec["front"], spec["company"], spec["category"])
+        task = kiros.Task(
+            title=spec["title"], front=code, group=spec["group"],
+            importance=spec["importance"], urgency=spec["urgency"],
+            est=spec["est"], due=spec["due"], energy=spec["energy"],
+            added=spec["added"], avoid=spec["avoid"], url=url)
+        lines.append(kiros.format_task_line(task))
+        if spec["description"]:
+            notes[url] = spec["description"]
+        seen.add(url)
+        entry = {"idx": spec["idx"], "status": "created", "front": code, "url": url}
+        if not code:
+            entry["note"] = "no front match — inbox + group"
+        results.append(entry)
+    # Notes first: if the board write then fails, an orphan note is harmless (it is
+    # keyed by a url no task has); the reverse would be a task that lost its note.
+    save_descriptions(desc_file(uid), notes)
+    kiros.add_task_lines(str(board_file(uid)), "inbox", list(reversed(lines)))
+    return len(lines), len(results) - len(lines), results
+
+
+# --- Brain dump helpers ---------------------------------------------------------
+def braindump_allowed(user) -> bool:
+    """Whether the deploy's mode lets this user use the brain dump at all."""
+    return BRAINDUMP_MODE == "all" or (BRAINDUMP_MODE == "admin" and bool(user["is_admin"]))
+
+
+def braindump_today(client_today) -> date:
+    """The user's local date if the client sent a plausible one (a UTC server can
+    be a day off from the user's wall clock, and "by Friday" is resolved against
+    it); anything further than a day from the server's date is ignored."""
+    today = date.today()
+    claimed = ingest_date(client_today)
+    return claimed if claimed and abs((claimed - today).days) <= 1 else today
+
+
+def braindump_index(url: str) -> int:
+    """A brain-dump task's position in its dump (the <idx> of its url)."""
+    tail = url.rsplit(":", 1)[-1]
+    return int(tail) if tail.isdigit() else 0
+
+
+def braindump_tasks(board, dump_id: str) -> list:
+    """The (lane, task) pairs one dump created that still exist, in spoken order."""
+    prefix = "%s:%s:" % (BRAINDUMP_URL_PREFIX, dump_id)
+    found = [(lane, t) for lane, tasks in board.sections.items() for t in tasks
+             if t.url.startswith(prefix)]
+    return sorted(found, key=lambda pair: braindump_index(pair[1].url))
+
+
+def braindump_log(message: str) -> None:
+    """One line to the server log. Callers pass reasons only — never the API key,
+    never the dump text."""
+    print("  [braindump] %s" % message, file=sys.stderr, flush=True)
+
+
+def braindump_specs(tasks: list, dump_id: str, today: date) -> list:
+    """Cleaned model tasks → ingest specs, through the same validator the SolWhisper
+    ingest uses. `today` (the user's date) stamps `added`, so it agrees with the date
+    the deadlines were resolved against. An item the validator rejects is dropped —
+    and logged — rather than failing the whole dump."""
+    specs = []
+    for idx, t in enumerate(tasks):
+        spec, problem = prepare_ingest_task(
+            {"idx": idx, "title": t["title"], "front": t["front"], "project": t["project"],
+             "est": t["est"], "due": t["due"], "description": t["note"]},
+            dump_id, today.isoformat(), url_prefix=BRAINDUMP_URL_PREFIX)
+        if spec:
+            specs.append(spec)
+        else:
+            braindump_log("dropped task %d of a dump: %s" % (idx, problem))
+    return specs
+
+
+_BRAINDUMP_ACTIVE: set = set()                     # uids with a dump waiting on Claude right now
+_BRAINDUMP_ACTIVE_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def braindump_slot(uid: str):
+    """One dump per user at a time. Yields True if the slot was free (and is now
+    held until the block exits), False if this user already has a dump in flight —
+    a retry fired while the first attempt is still running must wait for it, not
+    pay Claude a second time for the same thing."""
+    with _BRAINDUMP_ACTIVE_LOCK:
+        free = uid not in _BRAINDUMP_ACTIVE
+        if free:
+            _BRAINDUMP_ACTIVE.add(uid)
+    try:
+        yield free
+    finally:
+        if free:
+            with _BRAINDUMP_ACTIVE_LOCK:
+                _BRAINDUMP_ACTIVE.discard(uid)
 
 
 # --- Completions log ----------------------------------------------------------
@@ -923,7 +1095,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._serve_web_html("admin.html")
         elif path == "/api/me":
-            self._json({"email": user["email"], "name": user["name"],
+            self._json({"email": user["email"], "name": user["name"], "braindump": self._braindump_ready(user),
                         "isAdmin": bool(user["is_admin"]), "icsToken": user["ics_token"],
                         "hasApiToken": bool(user["api_token_hash"])})
         elif path == "/api/board":
@@ -969,7 +1141,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
             return
         html = target.read_text(encoding="utf-8")
-        for asset in ("app.js", "offline.js", "styles.css", "auth.js", "auth.css", "logo.png", "logo-wt.svg", "apple-touch-icon.png"):
+        for asset in ("app.js", "offline.js", "shortcuts.js", "braindump.js", "styles.css", "auth.js", "auth.css",
+                      "logo.png", "logo-wt.svg", "apple-touch-icon.png"):
             ref = "/" + asset
             p = WEB_DIR / asset
             if p.exists() and ref in html:
@@ -985,7 +1158,7 @@ class Handler(BaseHTTPRequestHandler):
         if WEB_DIR.resolve() not in target.parents or not target.is_file():
             self._send(404, b"not found", "text/plain")
             return
-        shell = ("index.html", "app.js", "offline.js", "shortcuts.js", "styles.css",
+        shell = ("index.html", "app.js", "offline.js", "shortcuts.js", "braindump.js", "styles.css",
                  "manifest.webmanifest", "logo-wt.svg", "logo.png", "apple-touch-icon.png")
         digest = hashlib.md5()
         for name in shell:
@@ -995,7 +1168,7 @@ class Handler(BaseHTTPRequestHandler):
         v = digest.hexdigest()[:8]
         assets = ["/", "/index.html"] + [
             "/%s?v=%s" % (name, v) for name in
-            ("app.js", "offline.js", "shortcuts.js", "styles.css", "manifest.webmanifest",
+            ("app.js", "offline.js", "shortcuts.js", "braindump.js", "styles.css", "manifest.webmanifest",
              "logo-wt.svg", "logo.png", "apple-touch-icon.png")]
         js = target.read_text(encoding="utf-8")
         js = js.replace("__SW_VERSION__", v).replace("__SW_ASSETS__", json.dumps(assets))
@@ -1176,6 +1349,14 @@ class Handler(BaseHTTPRequestHandler):
                                     body.get("time"), n=1, descs=load_descriptions(desc_file(uid)),
                                     comps=read_completions(done_file(uid)))
             self._json({"pick": (payload["today"] or [None])[0]})
+            return
+        # Brain dump waits on Claude, so it takes the board lock itself — only around
+        # its final write, never while the network call is in flight.
+        if path in BRAINDUMP_ROUTES:
+            if not braindump_allowed(user):
+                self._send(404, b"not found", "text/plain")     # off for this user = no such route
+            else:
+                getattr(self, BRAINDUMP_ROUTES[path])(user, body)
             return
         if path == "/api/prefs":
             save_prefs(uid, body if isinstance(body, dict) else {})
@@ -1431,37 +1612,119 @@ class Handler(BaseHTTPRequestHandler):
 
         uid = user["id"]
         ensure_user_data(uid)
-        bp = str(board_file(uid))
-        # Dedupe by url across EVERY lane incl. Done — a re-POST of an already
-        # completed meeting task is still a duplicate, not a fresh inbox item.
-        board = self._board(uid)
-        seen = {t.url for lst in board.sections.values() for t in lst if t.url}
-
-        created, skipped, results = 0, 0, []
         with board_guard(uid):
-            for spec in prepared:
-                url = spec["url"]
-                if url in seen:
-                    skipped += 1
-                    results.append({"idx": spec["idx"], "status": "duplicate", "url": url})
-                    continue
-                code = kiros.resolve_front(board, spec["front"], spec["company"], spec["category"])
-                task = kiros.Task(
-                    title=spec["title"], front=code, group=spec["group"],
-                    importance=spec["importance"], urgency=spec["urgency"],
-                    est=spec["est"], due=spec["due"], energy=spec["energy"],
-                    added=spec["added"], avoid=spec["avoid"], url=url)
-                kiros.add_task_line(bp, "inbox", kiros.format_task_line(task))
-                if spec["description"]:
-                    save_description(desc_file(uid), url, spec["description"])
-                seen.add(url)
-                created += 1
-                entry = {"idx": spec["idx"], "status": "created", "front": code, "url": url}
-                if not code:
-                    entry["note"] = "no front match — inbox + group"
-                results.append(entry)
-
+            created, skipped, results = write_inbox_tasks(uid, self._board(uid), prepared)
         self._json({"ok": True, "created": created, "skipped": skipped, "results": results})
+
+    # -- Brain dump (session auth; mode-gated in do_POST; see docs/braindump.md) --
+    def _braindump_ready(self, user) -> bool:
+        """What /api/me advertises: allowed for this user AND a key is configured."""
+        return braindump_allowed(user) and bool(braindump.api_key())
+
+    def _braindump_fail(self, kind: str) -> None:
+        status, text = BRAINDUMP_ERRORS.get(kind, BRAINDUMP_ERRORS["upstream"])
+        self._json({"ok": False, "kind": kind, "error": text}, status)
+
+    def _braindump_reply(self, uid: str, dump_id: str, created: int, replayed: bool) -> None:
+        """Answer with the dump's tasks as they exist on the board right now, in the
+        same shape /api/tasks uses — so the client can render and open them as-is."""
+        board, today, descs = self._board(uid), date.today(), load_descriptions(desc_file(uid))
+        tasks = [task_dict(t, board, today, lane=lane, descriptions=descs) | {"idx": braindump_index(t.url)}
+                 for lane, t in braindump_tasks(board, dump_id)]
+        self._json({"ok": True, "dump_id": dump_id, "created": created,
+                    "replayed": replayed, "tasks": tasks})
+
+    @staticmethod
+    def _dump_id(body):
+        """The request's dump id if it is a well-formed one, else None."""
+        dump_id = body.get("dump_id") if isinstance(body, dict) else None
+        return dump_id if isinstance(dump_id, str) and _DUMP_ID_RE.fullmatch(dump_id) else None
+
+    def _braindump_status(self, user, body) -> None:
+        """Did this dump land? Free — no Claude call, no quota. A client that lost
+        the response (app suspended mid-sort, dropped connection) asks this instead
+        of sorting the same text again or filing it a second way."""
+        uid, dump_id = user["id"], self._dump_id(body)
+        if not dump_id:
+            return self._braindump_fail("invalid")
+        landed = bool(braindump_tasks(self._board(uid), dump_id))
+        self._braindump_reply(uid, dump_id, created=0, replayed=landed)
+
+    def _braindump(self, user, body) -> None:
+        """Dictation → Claude → Inbox: the gate. In order — well-formed input, a
+        configured key, a free replay if this dump already landed, one dump per user
+        at a time, the hourly quotas — and only then the paid call (_braindump_run)."""
+        uid, dump_id = user["id"], self._dump_id(body)
+        text = body.get("text") if isinstance(body, dict) else None
+        if not dump_id or not isinstance(text, str) or not text.strip():
+            return self._braindump_fail("invalid")
+        text = text.strip()
+        if len(text) > braindump.MAX_DUMP_CHARS:
+            return self._braindump_fail("too_long")
+        if not braindump.api_key():
+            return self._braindump_fail("unconfigured")
+        if braindump_tasks(self._board(uid), dump_id):
+            return self._braindump_reply(uid, dump_id, created=0, replayed=True)
+        with braindump_slot(uid) as free:
+            if not free:
+                return self._braindump_fail("in_progress")
+            # Quotas, not lockouts: a refused attempt is not counted, so retrying too
+            # early can't keep a window full forever. Per user first — someone over
+            # their own limit must not be able to eat into everybody's budget.
+            if not BRAINDUMP_RATE.allow(uid, count_denied=False):
+                return self._braindump_fail("rate_limited")
+            # Then the budget all users share. Admins draw only on their own quota:
+            # other accounts (signup is open) must never be able to use up the shared
+            # budget and lock the owner out.
+            if not user["is_admin"] and not BRAINDUMP_GLOBAL_RATE.allow("all-users", count_denied=False):
+                BRAINDUMP_RATE.refund(uid)      # turned away by the shared budget: not this user's use
+                return self._braindump_fail("rate_limited")
+            self._braindump_run(uid, text, dump_id, braindump_today(body.get("today")))
+
+    def _braindump_run(self, uid: str, text: str, dump_id: str, today: date) -> None:
+        """Ask Claude (no lock held), then file the answer (lock held, one write).
+        Every failure answers in JSON and writes nothing."""
+        try:
+            tasks = braindump.extract_tasks(braindump.client_from_env(), text,
+                                            braindump.board_context(self._board(uid)), today)
+        except braindump.BraindumpError as err:
+            braindump_log(str(err))
+            return self._braindump_fail(err.kind)
+        except Exception as err:    # the HTTP boundary: an engine bug must not drop the connection
+            # Type and location only — an arbitrary exception's message could quote the dump.
+            where = traceback.extract_tb(err.__traceback__)[-1]
+            braindump_log("unexpected %s at %s:%d" % (type(err).__name__, Path(where.filename).name, where.lineno))
+            return self._braindump_fail("upstream")
+        created = 0
+        if tasks:
+            # The writer puts the LAST spec on top, so hand it the dump reversed: the
+            # Inbox then reads in the order the tasks were spoken.
+            specs = list(reversed(braindump_specs(tasks, dump_id, today)))
+            try:
+                with board_guard(uid):
+                    fresh = self._board(uid)
+                    # Belt and braces behind braindump_slot: if this dump is somehow
+                    # already on the board, keep those tasks and add none.
+                    if not braindump_tasks(fresh, dump_id):
+                        created, _skipped, _results = write_inbox_tasks(uid, fresh, specs)
+            except (OSError, ValueError) as err:      # disk trouble · text that cannot be encoded
+                braindump_log("could not write the board (%s)" % type(err).__name__)
+                return self._braindump_fail("storage")
+        self._braindump_reply(uid, dump_id, created, replayed=False)
+
+    def _braindump_undo(self, user, body) -> None:
+        """Take back one dump — but only what is still an open Inbox task. Anything
+        already triaged, completed or deleted is the user's decision and stays."""
+        uid, dump_id = user["id"], self._dump_id(body)
+        if not dump_id:
+            return self._braindump_fail("invalid")
+        bp, removed = str(board_file(uid)), 0
+        with board_guard(uid):
+            for lane, t in braindump_tasks(self._board(uid), dump_id):
+                if lane == "inbox" and not t.done and kiros.remove_line(bp, t.raw):
+                    save_description(desc_file(uid), t.url, "")
+                    removed += 1
+        self._json({"ok": True, "removed": removed})
 
 
 def main() -> None:
@@ -1470,6 +1733,11 @@ def main() -> None:
     print(f"  Kiros (multi-user) listening on {HOST}:{PORT}  (Ctrl-C to stop)")
     if DEV:
         print("  ⚠ DEV mode: cookies not Secure + reset links exposed. Localhost only.")
+    if BRAINDUMP_MODE in ("admin", "all"):
+        state = "model %s" % braindump.model_name() if braindump.api_key() else "⚠ ANTHROPIC_API_KEY missing — hidden"
+        print("  Brain dump: %s (%s)" % (BRAINDUMP_MODE, state))
+    elif BRAINDUMP_MODE:
+        print("  ⚠ KIROS_BRAINDUMP=%r is neither 'admin' nor 'all' — brain dump stays off." % BRAINDUMP_MODE)
     quiet = "--no-open" in sys.argv or os.environ.get("KIROS_NO_OPEN")
     if not quiet:
         threading.Timer(0.6, lambda: webbrowser.open(f"http://localhost:{PORT}")).start()

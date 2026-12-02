@@ -1,6 +1,7 @@
 """Tests for the Kiros scoring engine — the one place correctness matters,
 and the safety net for when you tune the weights.  Run:  python3 -m unittest -v
 """
+import os
 import tempfile
 import unittest
 from datetime import date
@@ -246,6 +247,72 @@ class CreateAndDelete(unittest.TestCase):
         self.assertTrue(add_task_line(path, "active", "- [ ] (TS) new one · est:S"))
         active = parse_board(Path(path).read_text(encoding="utf-8")).sections["active"]
         self.assertEqual({t.title for t in active}, {"existing", "new one"})
+
+    def test_add_task_lines_inserts_a_batch_in_order_at_the_top_of_the_lane(self):
+        path = self._tmp()
+        batch = ["- [ ] (TS) first · est:1h", "- [ ] (TS) second · est:1h", "- [ ] (TS) third · est:1h"]
+        self.assertTrue(kiros.add_task_lines(path, "active", batch))
+        active = parse_board(Path(path).read_text(encoding="utf-8")).sections["active"]
+        self.assertEqual([t.title for t in active], ["first", "second", "third", "existing"])
+
+    def test_add_task_lines_is_one_write_for_the_whole_batch(self):
+        # A batch must land whole or not at all — never a board with half of it.
+        path = self._tmp()
+        writes = []
+        real_write = Path.write_bytes
+        Path.write_bytes = lambda self, *a, **k: (writes.append(1), real_write(self, *a, **k))[1]
+        try:
+            kiros.add_task_lines(path, "active", ["- [ ] a · est:1h", "- [ ] b · est:1h", "- [ ] c · est:1h"])
+        finally:
+            Path.write_bytes = real_write
+        self.assertEqual(len(writes), 1)
+
+    def test_a_write_that_fails_midway_leaves_the_board_whole(self):
+        # Disk full while writing: the old board must still be there, complete.
+        path = self._tmp()
+        before = Path(path).read_bytes()
+        real_write = Path.write_bytes
+
+        def half_then_fail(self, data):
+            real_write(self, data[: len(data) // 2])
+            raise OSError(28, "No space left on device")
+
+        Path.write_bytes = half_then_fail
+        try:
+            with self.assertRaises(OSError):
+                kiros.add_task_lines(path, "active", ["- [ ] a · est:1h", "- [ ] b · est:1h"])
+        finally:
+            Path.write_bytes = real_write
+        self.assertEqual(Path(path).read_bytes(), before)
+
+    def test_write_atomic_replaces_the_contents_and_keeps_the_files_mode(self):
+        path = self._tmp()
+        os.chmod(path, 0o640)
+        kiros.write_atomic(path, "new contents\n".encode("utf-8"))
+        self.assertEqual(Path(path).read_text(encoding="utf-8"), "new contents\n")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
+        self.assertFalse(Path(path + ".tmp").exists())
+
+    def test_add_task_lines_fails_before_touching_the_file_on_unwritable_text(self):
+        # A lone surrogate cannot be encoded. The board must survive the attempt whole —
+        # write_text would have truncated it first and failed halfway.
+        path = self._tmp()
+        before = Path(path).read_bytes()
+        with self.assertRaises(UnicodeEncodeError):
+            kiros.add_task_lines(path, "active", ["- [ ] fine · est:1h", "- [ ] broken \ud83d · est:1h"])
+        self.assertEqual(Path(path).read_bytes(), before)
+
+    def test_add_task_lines_with_nothing_to_add_leaves_the_file_alone(self):
+        path = self._tmp()
+        before = Path(path).read_text(encoding="utf-8")
+        self.assertFalse(kiros.add_task_lines(path, "active", []))
+        self.assertEqual(Path(path).read_text(encoding="utf-8"), before)
+
+    def test_add_task_lines_creates_the_section_when_missing(self):
+        path = self._tmp()
+        self.assertFalse(kiros.add_task_lines(path, "inbox", ["- [ ] one · est:1h", "- [ ] two · est:1h"]))
+        inbox = parse_board(Path(path).read_text(encoding="utf-8")).sections["inbox"]
+        self.assertEqual([t.title for t in inbox], ["one", "two"])
 
     def test_remove_line(self):
         path = self._tmp()

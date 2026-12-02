@@ -11,7 +11,7 @@ services:
     image: ghcr.io/philippsolay/kairos:latest   # built + pushed by .github/workflows/deploy.yml; the VPS pulls it
     container_name: kairos
     restart: unless-stopped
-    env_file: .env            # legacy; only the one-time migration reads KIROS_AUTH_PASS (new admin's pw). App ignores it.
+    env_file: .env            # KIROS_AUTH_PASS (one-time migration only) + optional features, e.g. the brain dump's KIROS_BRAINDUMP / ANTHROPIC_API_KEY (see DEPLOY.md)
     environment:
       KIROS_HOST: 0.0.0.0
       KIROS_PORT: "8765"

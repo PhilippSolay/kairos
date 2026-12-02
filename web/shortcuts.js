@@ -36,6 +36,7 @@
   //   { type: "help" }              open the shortcuts cheat-sheet
   //   { type: "nav", view }         switch to a view
   //   { type: "new" }               open a new-task editor
+  //   { type: "dump" }              open the brain dump (a no-op where the feature is off)
   //   { type: "search" }            focus board search
   //   { type: "runNow" }            run the "give me one thing" oracle
   function decide(event, state) {
@@ -55,6 +56,7 @@
     if (event.key === "?") return { type: "help" };
     if (Object.prototype.hasOwnProperty.call(NAV_KEYS, event.key)) return { type: "nav", view: NAV_KEYS[event.key] };
     if (event.key === "n" || event.key === "N") return { type: "new" };
+    if (event.key === "b" || event.key === "B") return { type: "dump" };
     if (event.key === "/") return { type: "search" };
     if (event.key === "Enter" && state.view === "now") return { type: "runNow" };
     return null;

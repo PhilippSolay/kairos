@@ -5,7 +5,9 @@ WORKDIR /app
 
 # App code. Identity DB (kiros.db) + per-user boards live in the mounted volume at /data.
 # migrate_to_multiuser.py is shipped so a single-user /data can be converted in-place.
-COPY kiros.py kiros_web.py auth.py store.py migrate_to_multiuser.py ./
+# Modules are copied BY NAME: a new one that kiros_web imports must be added here, or the
+# container crash-loops on import. test_packaging.py fails CI before that can ship.
+COPY kiros.py kiros_web.py braindump.py auth.py store.py migrate_to_multiuser.py ./
 COPY web ./web
 
 ENV KIROS_HOST=0.0.0.0 \

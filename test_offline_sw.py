@@ -54,7 +54,7 @@ class ServiceWorkerInjection(unittest.TestCase):
         assets = json.loads(m2.group(1))
         self.assertIn("/", assets)             # navigation start_url
         self.assertIn("/index.html", assets)
-        for shell in ("/app.js", "/offline.js", "/shortcuts.js", "/styles.css", "/manifest.webmanifest"):
+        for shell in ("/app.js", "/offline.js", "/shortcuts.js", "/braindump.js", "/styles.css", "/manifest.webmanifest"):
             self.assertIn("%s?v=%s" % (shell, v), assets,
                           "%s must be precached at the deploy version" % shell)
 
@@ -65,6 +65,38 @@ class ServiceWorkerInjection(unittest.TestCase):
         h2 = _Handler()
         h2._serve_sw()
         self.assertEqual(b1, h2.sent[1])
+
+
+class ShellCoversEveryScript(unittest.TestCase):
+    """The page's <script> tags and the shell lists in kiros_web.py are maintained
+    by hand in three places. A script the lists forget still loads — but it is
+    served stale behind Cloudflare (no ?v= cache-bust) and is missing offline
+    (not precached). Derive the truth from index.html so a new script can't be
+    half-registered."""
+
+    @staticmethod
+    def page_scripts():
+        html = (web.WEB_DIR / "index.html").read_text(encoding="utf-8")
+        return re.findall(r'<script src="(/[\w.-]+\.js)"', html)
+
+    def test_the_page_loads_the_scripts_we_think_it_does(self):
+        self.assertLessEqual({"/app.js", "/offline.js", "/shortcuts.js", "/braindump.js"}, set(self.page_scripts()))
+
+    def test_every_page_script_is_cache_busted(self):
+        h = _Handler()
+        h._serve_web_html("index.html")
+        html = h.sent[1].decode("utf-8")
+        for src in self.page_scripts():
+            self.assertRegex(html, r'<script src="%s\?v=[0-9a-f]{8}"' % re.escape(src),
+                             "%s is served without a ?v= cache-bust" % src)
+
+    def test_every_page_script_is_precached(self):
+        h = _Handler()
+        h._serve_sw()
+        assets = json.loads(re.search(r'const ASSETS = (\[.*\]);', h.sent[1].decode("utf-8")).group(1))
+        for src in self.page_scripts():
+            self.assertTrue(any(a.startswith(src + "?v=") for a in assets),
+                            "%s is not in the service worker's precache list" % src)
 
 
 if __name__ == "__main__":

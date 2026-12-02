@@ -66,6 +66,43 @@ class TestRateLimiter(unittest.TestCase):
         self.assertTrue(rl.allow("b"))
         self.assertFalse(rl.allow("a"))
 
+    def test_by_default_a_denied_attempt_still_counts(self):
+        # Lockout semantics (login, signup): hammering while locked out keeps you out.
+        rl = auth.RateLimiter(max_hits=2, window_seconds=100)
+        for _ in range(5):
+            rl.allow("ip")
+        self.assertEqual(len(rl._hits["ip"]), 5)
+
+    def test_as_a_quota_a_denied_attempt_is_not_recorded(self):
+        # Quota semantics (count_denied=False): a refusal neither extends the window
+        # nor grows the list, so retrying "too soon" can't lock someone out for good.
+        rl = auth.RateLimiter(max_hits=2, window_seconds=100)
+        results = [rl.allow("user", count_denied=False) for _ in range(5)]
+        self.assertEqual(results, [True, True, False, False, False])
+        self.assertEqual(len(rl._hits["user"]), 2)
+
+    def test_a_quota_frees_up_once_the_admitted_uses_age_out(self):
+        rl = auth.RateLimiter(max_hits=1, window_seconds=100)
+        self.assertTrue(rl.allow("user", count_denied=False))
+        self.assertFalse(rl.allow("user", count_denied=False))
+        rl._hits["user"] = [t - 101 for t in rl._hits["user"]]      # the one admitted use is now old
+        self.assertTrue(rl.allow("user", count_denied=False))
+
+    def test_a_refund_gives_back_the_most_recent_use(self):
+        # A use that was admitted here but then refused further down (a second,
+        # shared limit) must not be charged.
+        rl = auth.RateLimiter(max_hits=2, window_seconds=100)
+        self.assertEqual([rl.allow("user", count_denied=False) for _ in range(3)], [True, True, False])
+        rl.refund("user")
+        self.assertEqual([rl.allow("user", count_denied=False) for _ in range(2)], [True, False])
+        self.assertTrue(rl.allow("someone-else", count_denied=False))  # a refund touches only its own key
+
+    def test_a_refund_with_nothing_to_give_back_is_harmless(self):
+        rl = auth.RateLimiter(max_hits=1, window_seconds=100)
+        rl.refund("nobody")
+        self.assertNotIn("nobody", rl._hits)                          # and leaves no entry behind
+        self.assertTrue(rl.allow("nobody", count_denied=False))
+
 
 class TestStoreUsers(unittest.TestCase):
     def setUp(self):

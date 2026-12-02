@@ -483,6 +483,7 @@
           <h3>Do</h3>
           <div class="sc-list">
             <div class="sc-row"><span class="sc-label">New task</span><span class="sc-keys"><kbd>N</kbd></span></div>
+            <div class="sc-row" id="sc-dump-row" hidden><span class="sc-label">Brain dump</span><span class="sc-keys"><kbd>B</kbd></span></div>
             <div class="sc-row"><span class="sc-label">Search tasks</span><span class="sc-keys"><kbd>/</kbd></span></div>
             <div class="sc-row"><span class="sc-label">Give me one thing <em>(on Next)</em></span><span class="sc-keys"><kbd>Enter</kbd></span></div>
             <div class="sc-row"><span class="sc-label">This cheat-sheet</span><span class="sc-keys"><kbd>?</kbd></span></div>
@@ -495,6 +496,42 @@
             <div class="sc-row"><span class="sc-label">Close</span><span class="sc-keys"><kbd>Esc</kbd></span></div>
           </div>
         </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Brain dump: dictate or type → Claude sorts it into Inbox tasks. Wired by braindump.js
+       (mounted from app.js once /api/me says the feature is on); see docs/braindump.md. -->
+  <div id="braindump" class="modal dump-modal" hidden>
+    <div class="modal-scrim" data-dumpclose></div>
+    <div class="modal-card dump-card" role="dialog" aria-modal="true" aria-labelledby="dump-title">
+      <h2 id="dump-title" class="dump-title">Brain dump</h2>
+      <div id="dump-compose">
+        <p class="dump-sub">Say or type everything on your mind. Claude splits it into tasks and files them in your Inbox.</p>
+        <textarea id="dump-text" class="in ta dump-text" rows="7" autocomplete="off" autocapitalize="sentences" spellcheck="true"
+                  aria-label="Your brain dump"
+                  placeholder="“Call the supplier about the quote by Friday, book the dentist, send Sam the invoice…”"></textarea>
+        <div class="dump-meta">
+          <span class="dump-privacy">Sorted by Claude (Anthropic). Sent to their API: this text, your company, category and project names, and a few of your task titles as examples.</span>
+          <span id="dump-count" class="dump-count" aria-live="polite"></span>
+        </div>
+        <p id="dump-error" class="dump-error" role="alert" hidden></p>
+        <div class="dump-foot">
+          <button type="button" class="ghost" id="dump-asis" hidden>Save as one task</button>
+          <span class="dump-spacer"></span>
+          <button type="button" class="ghost" data-dumpclose>Cancel</button>
+          <button type="button" class="primary" id="dump-sort" title="Sort into Inbox (⌘/Ctrl + Enter)">Sort into Inbox</button>
+        </div>
+      </div>
+      <div id="dump-result" hidden>
+        <p id="dump-summary" class="dump-summary" role="status"></p>
+        <div id="dump-list" class="dump-list"></div>
+        <div class="dump-foot">
+          <button type="button" class="ghost dump-undo" id="dump-undo" title="Remove these tasks and get your text back">Undo</button>
+          <span class="dump-spacer"></span>
+          <button type="button" class="ghost" id="dump-more">Dump more</button>
+          <button type="button" class="primary" data-dumpclose>Done</button>
+        </div>
       </div>
     </div>
   </div>
@@ -512,11 +549,13 @@
     </div>
   </div>
 
+  <button id="fab-dump" class="fab fab-dump" type="button" title="Brain dump (B)" aria-label="Brain dump — dictate or type tasks" hidden></button>
   <button id="fab-new" class="fab" type="button" title="New task" aria-label="New task">+</button>
 
   <div id="toast" class="toast"></div>
   <script src="/offline.js"></script>
   <script src="/shortcuts.js"></script>
+  <script src="/braindump.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

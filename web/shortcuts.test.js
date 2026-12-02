@@ -40,6 +40,19 @@ test("/ focuses search and ? opens the cheat-sheet", () => {
   assert.deepEqual(sc.decide(E("?"), S()), { type: "help" });
 });
 
+test("b and B open the brain dump", () => {
+  assert.deepEqual(sc.decide(E("b"), S()), { type: "dump" });
+  assert.deepEqual(sc.decide(E("B"), S()), { type: "dump" });
+});
+
+test("the brain-dump key respects every guard", () => {
+  assert.equal(sc.decide(E("b", { typing: true }), S()), null, "never while typing");
+  assert.equal(sc.decide(E("b", { metaKey: true }), S()), null, "Cmd+B stays the browser's");
+  assert.equal(sc.decide(E("b"), S({ shortcutsOn: false })), null);
+  assert.equal(sc.decide(E("b"), S({ editorOpen: true })), null);
+  assert.equal(sc.decide(E("b"), S({ overlayBlocking: true })), null);
+});
+
 test("Enter runs the oracle only on the Next view", () => {
   assert.deepEqual(sc.decide(E("Enter"), S({ view: "now" })), { type: "runNow" });
   assert.equal(sc.decide(E("Enter"), S({ view: "board" })), null);

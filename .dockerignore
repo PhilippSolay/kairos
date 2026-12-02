@@ -1,4 +1,4 @@
-# Image holds app code only: kiros.py kiros_web.py auth.py store.py
+# Image holds app code only: kiros.py kiros_web.py braindump.py auth.py store.py
 # migrate_to_multiuser.py + web/. Everything below is kept out of the build context.
 .git
 .gitignore
@@ -17,6 +17,8 @@ completions.jsonl.seed-bak
 sources.md
 
 # Dev-only
+# web/ is copied whole and served publicly — its tests must stay out (test_packaging.py checks).
+web/*.test.js
 test_kiros.py
 test_auth.py
 test_isolation.py

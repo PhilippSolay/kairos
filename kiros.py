@@ -18,7 +18,9 @@ Tune the weights in the "Tuning" section of KIROS.md — same input, same output
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass, field
 from datetime import date
@@ -519,20 +521,45 @@ def format_task_line(task: Task) -> str:
     return head + (" · " + " · ".join(meta) if meta else "")
 
 
-def add_task_line(path: str, bucket_keyword: str, line: str) -> bool:
-    """Insert a task line right under the heading whose text contains bucket_keyword
-    (e.g. 'active', 'backlog', 'delegated'). Appends a new section if none matches."""
+def write_atomic(path: str, data: bytes) -> None:
+    """Replace a file's contents in one step: write a sibling temp file, then rename
+    it over the original. A crash, a full disk or a failed write leaves the old file
+    whole — a reader never sees it truncated or half-written. Callers encode first,
+    so text that cannot be encoded fails before any file is touched."""
+    target = Path(path)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_bytes(data)
+    if target.exists():
+        shutil.copymode(target, tmp)
+    os.replace(tmp, target)
+
+
+def add_task_lines(path: str, bucket_keyword: str, new_lines: list[str]) -> bool:
+    """Insert task lines, in the order given, right under the heading whose text
+    contains bucket_keyword (e.g. 'active', 'inbox'). Appends a new section if none
+    matches. One read, one atomic write — a batch lands whole or not at all. Returns
+    whether an existing section took them (False also when there is nothing to add)."""
+    if not new_lines:
+        return False
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     out, inserted = [], False
     for ln in lines:
         out.append(ln)
         if not inserted and ln.startswith("## ") and bucket_keyword in ln.lower():
-            out.append(line)
+            out.extend(new_lines)
             inserted = True
     if not inserted:
-        out += ["", f"## {bucket_keyword.title()}", line]
-    Path(path).write_text("\n".join(out) + "\n", encoding="utf-8")
+        out += ["", f"## {bucket_keyword.title()}", *new_lines]
+    # Encode first: text that cannot be encoded (a lone surrogate) must fail here,
+    # while the board is intact — write_text would truncate the file and THEN fail.
+    write_atomic(path, ("\n".join(out) + "\n").encode("utf-8"))
     return inserted
+
+
+def add_task_line(path: str, bucket_keyword: str, line: str) -> bool:
+    """Insert one task line right under the heading whose text contains bucket_keyword
+    (e.g. 'active', 'backlog', 'delegated'). Appends a new section if none matches."""
+    return add_task_lines(path, bucket_keyword, [line])
 
 
 def replace_line(path: str, original_raw: str, new_line: str) -> bool:

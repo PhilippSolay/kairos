@@ -124,3 +124,41 @@ cd ~/kiros && git pull && docker compose up -d --build
 
 ## Backups
 Back up the whole `data/` dir (`kiros.db` + `users/`). The container and image are disposable.
+
+## Brain dump (optional — dictate → Claude → Inbox tasks)
+
+Off by default. It is the one feature that calls an outside service and costs money per use
+(~1¢ per dump on the default model), so it is opt-in per deploy. Full contract, security notes
+and the plan review: [`docs/braindump.md`](docs/braindump.md).
+
+Enable it by adding to the `.env` next to `docker-compose.yml`, then `docker compose up -d`
+(the compose file already passes `.env` through — no compose change needed):
+
+```
+KIROS_BRAINDUMP=admin            # admin = admin accounts only · all = every account (signup is open!)
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+| Var | Default | Meaning |
+|-----|---------|---------|
+| `KIROS_BRAINDUMP` | *(off)* | `admin` / `all`; anything else keeps it off (endpoints 404, no button). `all` means anyone who signs up — and signup is open |
+| `ANTHROPIC_API_KEY` | — | the server's key — never logged, never sent to the browser |
+| `KIROS_BRAINDUMP_MODEL` | `claude-sonnet-5-5` | `claude-haiku-5-5` is ~20× cheaper |
+| `KIROS_BRAINDUMP_RATE_MAX` | `20` | sorts per user per hour |
+| `KIROS_BRAINDUMP_GLOBAL_MAX` | `200` | sorts per hour across all non-admin users — what strangers can spend in `all` mode (admins: own quota only) |
+
+Whatever the mode, give the key its own workspace in the Claude Console with a spend limit:
+the caps above bound the bill (a sort is ~1¢, at most ~15¢), the workspace limit is the hard stop.
+
+Check: the container log prints `Brain dump: admin (model …)` on boot (or a warning if the key
+is missing); `/api/me` returns `"braindump": true`; a mic button sits above the **+**.
+
+The HTTP wire is tested against a local stub, not the real API. Run the live smoke once with a
+real key before relying on it (one request, ~1¢):
+
+```bash
+printf 'Anthropic API key (hidden): ' && read -rs ANTHROPIC_API_KEY && echo && ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" python3 braindump_smoke.py; unset ANTHROPIC_API_KEY
+```
+
+**Packaging note:** the Dockerfile copies Python modules by name. `braindump.py` is listed; any
+future module `kiros_web.py` imports must be added too — `test_packaging.py` fails CI if not.

@@ -2338,7 +2338,7 @@ function anyDropdownOpen() { return !!document.querySelector(".mg-dd .mg-dd-menu
 function editorOpen() { return !$("#editor").hidden; }
 // The settings-style modals share the .editor shell; #confirm is excluded — it runs its own Esc handler.
 function settingsModalOpen() {
-  return document.querySelector("#appearance:not([hidden]), #profile:not([hidden]), #timely:not([hidden]), #structure:not([hidden]), #shortcuts:not([hidden])");
+  return document.querySelector("#appearance:not([hidden]), #profile:not([hidden]), #timely:not([hidden]), #structure:not([hidden]), #shortcuts:not([hidden]), #braindump:not([hidden])");
 }
 // A layer that should suppress view/action keys (the editor is handled separately, before this is called).
 function overlayBlocking() {
@@ -2360,6 +2360,7 @@ function handleEscape() {
   if (anyDropdownOpen()) { document.querySelectorAll(".mg-dd").forEach(closeDD); return true; }
   if (editorOpen()) { closeEditor(); return true; }
   const modal = settingsModalOpen();
+  if (modal && modal.id === "braindump") { kirosBraindump.close(); return true; }   // its own close restores focus
   if (modal) { modal.hidden = true; return true; }
   if (bdSearch.classList.contains("open")) { clearBoardSearch(); setSearchOpen(false); return true; }
   const am = $("#account-menu");
@@ -2382,6 +2383,7 @@ document.addEventListener("keydown", (e) => {
     case "help":   openShortcuts(); break;
     case "nav":    location.hash = action.view; break;
     case "new":    openEditor(null); break;
+    case "dump":   kirosBraindump.open(); break;
     case "search": focusBoardSearch(); break;
     case "runNow": runNow(); break;
   }
@@ -2662,7 +2664,7 @@ function initProfile() {
   const deactGo = $("#prof-deact-go");
   if (deactGo) deactGo.onclick = async () => {
     const r = await profPost("/api/profile/deactivate", { password: $("#prof-deact-pw").value });
-    if (r.ok) location.href = r.body.redirect || "/login";
+    if (r.ok) { kirosBraindump.forget(); location.href = r.body.redirect || "/login"; }
     else setMsg("#prof-deact-msg", r.body.error || "Could not deactivate.", false);
   };
 }
@@ -2926,6 +2928,17 @@ function initAppearance() {
 async function initAccount() {
   let me;
   try { me = await api("/api/me"); } catch (e) { return; }
+  // Brain dump (dictate → AI-sorted Inbox tasks): the modal + its FAB live in braindump.js.
+  kirosBraindump.mount({
+    enabled: !!me.braindump, account: me.email, toast, toastAction, refresh: refreshAfterEdit,
+    csrf: () => cookie("kiros_csrf"), isOnline: () => navigator.onLine,   // only a KNOWN-offline browser skips the request
+    openTask: (url) => loadManage().then(() => {
+      const t = mg.tasks.find((x) => x.url === url);
+      if (t) openEditor(t); else toast("That task isn’t on the board any more.");
+    }).catch(() => toast("Couldn’t open that task — find it in your Inbox.")),
+    saveAsTask: (fields) => api("/api/task/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fields, lane: "inbox" }) }),
+  });
+
   const adminLink = $("#account-admin");
   if (adminLink) adminLink.hidden = !me.isAdmin;
 }
@@ -2934,6 +2947,7 @@ if (accountBtn) accountBtn.onclick = (e) => { e.stopPropagation(); $("#account-m
 const logoutBtn = $("#account-logout");
 if (logoutBtn) logoutBtn.onclick = async () => {
   try { await api("/api/auth/logout", { method: "POST" }); } catch (e) { /* fall through to login */ }
+  kirosBraindump.forget();   // a dictated dump is private text: it does not outlive the sign-out on this device
   location.href = "/login";
 };
 document.addEventListener("click", () => { const m = $("#account-menu"); if (m) m.classList.remove("open"); });
