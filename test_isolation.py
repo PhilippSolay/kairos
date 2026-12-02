@@ -469,6 +469,50 @@ class TestInputHardening(_ServerCase):
             self.assertEqual(len(after_companies), len(companies) + 2, tag)
 
 
+class TestBoardSizeCap(_ServerCase):
+    """A board at its size cap stops growing, but can still be worked back down."""
+
+    def test_full_board_refuses_growth_but_can_be_worked_down(self):
+        import kiros_web
+        c = Client(self.base)
+        c.post("/api/auth/signup", {"email": "big@x.co", "name": "B", "password": "password1"}, with_csrf=False)
+        token = c.post("/api/token/create", {})[1]["token"]
+        raw = c.post("/api/task/save", {"lane": "active", "fields": {
+            "title": "made before the cap", "front": "PR-HOME"}})[1]["raw"]
+
+        board = next(Path(self.tmp).glob("users/*/KIROS.md"))
+        normal = board.read_text(encoding="utf-8")
+        filler = "\n## Filler the parser skips\n" + ("x" * 99 + "\n") * (kiros_web.MAX_BOARD_BYTES // 100 + 1)
+        board.write_text(normal + filler, encoding="utf-8")
+        self.assertGreaterEqual(board.stat().st_size, kiros_web.MAX_BOARD_BYTES)
+
+        new_task = {"lane": "active", "fields": {"title": "one more", "front": "PR-HOME"}}
+        for path, payload in (("/api/task/save", new_task),
+                              ("/api/capture", {"text": "one more thought"}),
+                              ("/api/company/save", {"name": "One More Co"}),
+                              ("/api/project/save", {"company": "Personal", "name": "One more"})):
+            status, body = c.post(path, payload)
+            self.assertEqual(status, 413, path)
+            self.assertIn("board is full", body["error"])
+        req = urllib.request.Request(                              # the bearer ingest path too
+            self.base + "/api/ingest/tasks", method="POST",
+            data=json.dumps({"meeting_id": "full", "tasks": [{"idx": 0, "title": "one more"}]}).encode(),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(refused.exception.code, 413)
+        refused.exception.close()
+        self.assertEqual(board.read_text(encoding="utf-8"), normal + filler)   # nothing was added
+
+        # Finishing and deleting stay open, so the user can always get back under the cap.
+        self.assertTrue(c.post("/api/complete", {"raw": raw, "done": True})[1]["ok"])
+        self.assertTrue(c.post("/api/task/delete", {"raw": raw.replace("[ ]", "[x]", 1)})[1]["ok"])
+
+        board.write_text(normal, encoding="utf-8")                 # under the cap again
+        status, body = c.post("/api/task/save", new_task)
+        self.assertEqual((status, body["ok"]), (200, True))
+
+
 class TestCalendarFeed(unittest.TestCase):
     """The ICS feed is built from board text and free-form notes. Neither may break
     out of its content line. (No server; ics_for is pure.)"""

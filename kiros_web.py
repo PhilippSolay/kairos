@@ -74,6 +74,14 @@ MAX_BODY = 1 << 20                                # reject request bodies larger
 MAX_TASK_TITLE = 500                              # chars: task name, capture text
 MAX_NAME = 120                                    # chars: company, category, project, delegate
 MAX_TASK_URL = 2000                               # chars: a task's source link
+# The fields are capped, but tasks can still be added without end — so the board itself
+# has a ceiling too (roughly 14,000 task lines). Past it, the routes that add or lengthen
+# lines answer 413; completing, reordering and deleting stay open, so a full board can
+# always be worked back down.
+MAX_BOARD_BYTES = 2 << 20
+BOARD_FULL_ERROR = "Your board is full. Delete some tasks (Done is a good place to start) to add more."
+BOARD_GROWING_ROUTES = frozenset({"/api/capture", "/api/task/save", "/api/company/save",
+                                  "/api/company/rename", "/api/project/save", "/api/front/update"})
 
 # --- SolWhisper ingest (POST /api/ingest/tasks) limits ------------------------
 MAX_INGEST_TASKS = 50                             # tasks per ingest call
@@ -225,6 +233,14 @@ def ensure_user_data(uid: str) -> Path:
         if not descs.exists():
             descs.write_text(json.dumps(STARTER_DESCRIPTIONS, indent=2, ensure_ascii=False), encoding="utf-8")
     return board
+
+
+def board_is_full(uid: str) -> bool:
+    """True once this user's board has reached MAX_BOARD_BYTES (no board yet = not full)."""
+    try:
+        return board_file(uid).stat().st_size >= MAX_BOARD_BYTES
+    except OSError:
+        return False
 
 
 _BOARD_LOCKS: dict = defaultdict(threading.Lock)   # one lock per uid; serializes that user's writes
@@ -1239,6 +1255,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
             return
 
+        if path in BOARD_GROWING_ROUTES and board_is_full(uid):
+            self._json({"ok": False, "error": BOARD_FULL_ERROR}, 413)
+            return
+
         # Board mutations: serialized per-user + snapshotted first (see board_guard).
         with board_guard(uid):
             if path == "/api/capture":
@@ -1458,6 +1478,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not RATE.allow("ingest:" + auth.token_hash(raw_token)):
             self._json({"error": "rate limited"}, 429)
+            return
+        if board_is_full(user["id"]):
+            self._json({"error": BOARD_FULL_ERROR}, 413)
             return
         if not isinstance(body, dict):
             self._json({"error": "malformed body"}, 400)
