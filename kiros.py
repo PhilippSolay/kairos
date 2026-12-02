@@ -508,7 +508,7 @@ def format_task_line(task: Task) -> str:
     if task.due:
         meta.append(f"due:{task.due.isoformat()}")
     if task.energy:
-        meta.append(f"energy:{task.energy}")
+        meta.append(f"energy:{_oneline(task.energy).replace('·', '-').strip()}")
     if task.group:
         meta.append(f"group:{_oneline(task.group).replace('·', '-').strip()}")
     if task.delegate:

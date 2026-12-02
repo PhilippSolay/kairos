@@ -1322,6 +1322,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "title required"}, 400)
             return
         lane = "delegated" if task.delegate else (body.get("lane") or "active")
+        if lane not in kiros.LANES:          # it names the section to write under — never free text
+            self._json({"ok": False, "error": "unknown lane"}, 400)
+            return
         task = dataclasses.replace(task, done=(lane == "done"))
         # The description sidecar is keyed by URL (built for imported tasks). A manually
         # created task has no URL, so its notes would be dropped. Give a URL-less task that

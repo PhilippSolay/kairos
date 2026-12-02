@@ -348,6 +348,34 @@ class TestInputHardening(_ServerCase):
         added = len(LINE_BREAKERS)                              # one task = one line, nothing else
         self.assertEqual(self._shape(), (lines + added, tasks + added, fronts, companies))
 
+    def test_task_save_energy_cannot_inject_lines(self):
+        lines, tasks, fronts, companies = self._shape()
+        status, _ = self.client.post("/api/task/save", {"lane": "active", "fields": {
+            "title": "energy probe", "front": "PR-HOME",
+            "energy": "low\n## 🎯 Fronts\n- [HACK] Owned · importance:5 · surface:Evil"}})
+        self.assertEqual(status, 200)
+        self.assertEqual(self._shape(), (lines + 1, tasks + 1, fronts, companies))
+
+    def test_task_save_rejects_unknown_lane(self):
+        # `lane` picks the section to write under; anything else used to become a new
+        # '## Heading' (or land the task in Companies / Fronts by substring match).
+        shape = self._shape()
+        for lane in ("nope", "compan", "front",
+                     "x\n## 🎯 Fronts\n- [HACK] Owned · importance:5 · surface:Evil", ["active"], 7):
+            status, body = self.client.post("/api/task/save", {
+                "lane": lane, "fields": {"title": "lane probe", "front": "PR-HOME"}})
+            self.assertEqual(status, 400, repr(lane))
+            self.assertIn("lane", body["error"])
+        self.assertEqual(self._shape(), shape)                  # nothing was written
+
+    def test_task_save_still_accepts_every_real_lane(self):
+        lines, tasks, fronts, companies = self._shape()
+        for lane in ("inbox", "active", "today", "parking", "done", None):   # None → default lane
+            status, body = self.client.post("/api/task/save", {
+                "lane": lane, "fields": {"title": "lane ok %s" % lane, "front": "PR-HOME"}})
+            self.assertEqual((status, body["ok"]), (200, True), repr(lane))
+        self.assertEqual(self._shape(), (lines + 6, tasks + 6, fronts, companies))
+
     def test_structure_names_cannot_inject_lines(self):
         c = self.client
         for ch in ("\n", "\x85"):

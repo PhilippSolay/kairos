@@ -524,6 +524,15 @@ class TaskLineCannotBeSplit(unittest.TestCase):
                 self._assert_one_line_one_task(Task(**{"title": "real", fieldname: payload}),
                                                "%s via %s" % (fieldname, hex(ord(ch))))
 
+    def test_energy_cannot_inject_a_second_line(self):
+        # energy never went through _oneline at all — even a plain \n got through.
+        for ch in LINE_BREAKERS:
+            payload = "low" + ch + INJECTED_TASK + ch + "## 🏁 Done" + ch + "- [x] also injected"
+            self._assert_one_line_one_task(Task(title="real", energy=payload), "energy via %s" % hex(ord(ch)))
+
+    def test_plain_energy_round_trips_unchanged(self):
+        self.assertEqual(format_task_line(Task(title="t", energy="high")), "- [ ] t · est:1h · energy:high")
+
     def test_capture_stays_on_one_line(self):
         for ch in LINE_BREAKERS:
             path = self._tmp()
