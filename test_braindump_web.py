@@ -277,7 +277,7 @@ class TestHandlerFailurePaths(_UserCase):
         ("ran", None) or (status, kind)."""
         handler = _Handler()
         ran = []
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test-key"}), \
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-test-key"}), \
                 mock.patch.object(web, "BRAINDUMP_RATE", per_user), \
                 mock.patch.object(web, "BRAINDUMP_GLOBAL_RATE", everyone), \
                 mock.patch.object(_Handler, "_braindump_run", lambda self, *a: ran.append(a)):
@@ -335,6 +335,26 @@ class TestHandlerFailurePaths(_UserCase):
                 mock.patch.object(braindump, "extract_tasks", side_effect=AssertionError("must not be called")):
             handler._braindump(member(self.uid), {"text": "some dump", "dump_id": DUMP})
         self.assertEqual((handler.sent[0], handler.sent[1]["kind"]), (503, "unconfigured"))
+
+    def test_a_key_from_another_provider_counts_as_not_set_up(self):
+        # An OpenAI key in ANTHROPIC_API_KEY must never reach Anthropic: the feature is
+        # simply off (no button, 503) until a real key is configured.
+        handler = _Handler()
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-proj-" + "q7" * 30}), \
+                mock.patch.object(web, "BRAINDUMP_MODE", "all"), \
+                mock.patch.object(braindump, "extract_tasks", side_effect=AssertionError("must not be called")):
+            os.environ.pop("KIROS_BRAINDUMP_BASE", None)
+            self.assertFalse(handler._braindump_ready(member(self.uid, admin=True)))
+            handler._braindump(member(self.uid), {"text": "some dump", "dump_id": DUMP})
+        self.assertEqual((handler.sent[0], handler.sent[1]["kind"]), (503, "unconfigured"))
+
+    def test_with_a_usable_key_the_feature_is_advertised_to_those_allowed(self):
+        handler = _Handler()
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-test-key"}), \
+                mock.patch.object(web, "BRAINDUMP_MODE", "admin"):
+            os.environ.pop("KIROS_BRAINDUMP_BASE", None)
+            self.assertTrue(handler._braindump_ready(member(self.uid, admin=True)))
+            self.assertFalse(handler._braindump_ready(member(self.uid)))
 
     def test_status_and_undo_act_on_the_signed_in_user_only(self):
         web.write_inbox_tasks(self.uid, self.board(), self.specs("Mine"))

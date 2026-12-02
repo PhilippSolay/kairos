@@ -46,6 +46,7 @@ log = logging.getLogger("kiros.braindump")   # warnings reach stderr via logging
 DEFAULT_BASE = "https://api.anthropic.com"
 API_VERSION = "2026-10-21"
 DEFAULT_MODEL = "claude-sonnet-5-5"
+KEY_PREFIX = "sk-ant-"          # every Anthropic credential; nothing else is ever sent to their API
 # Safety classifiers can decline a request (HTTP 200, stop_reason "refusal") — and
 # a developer's task list ("pentest staging", "build LLM reviews") is exactly the
 # kind of benign text that trips them. Server-side fallback re-runs a declined
@@ -135,6 +136,28 @@ def base_url() -> str:
 
 def model_name() -> str:
     return os.environ.get("KIROS_BRAINDUMP_MODEL", "").strip() or DEFAULT_MODEL
+
+
+def _host(url: str):
+    try:
+        return urllib.parse.urlsplit(url).hostname
+    except ValueError:
+        return None
+
+
+def key_problem() -> str:
+    """Why the configured key cannot be used, or "" when nothing is known to be wrong.
+    Decided before anything is sent, and never quoting the key.
+
+    A key that is not Anthropic's is somebody else's secret (an OpenAI key that was
+    on the clipboard, say): putting it in a header to Anthropic's API discloses it.
+    Another host — a test stub, a gateway — may have a key format of its own."""
+    key = api_key()
+    if not key:
+        return "ANTHROPIC_API_KEY is not set"
+    if _host(base_url()) == _host(DEFAULT_BASE) and not key.startswith(KEY_PREFIX):
+        return "ANTHROPIC_API_KEY is not an Anthropic key (they start with %s)" % KEY_PREFIX
+    return ""
 
 
 # --- What the model is told about the board ----------------------------------------
@@ -453,12 +476,12 @@ def _base_is_safe(base: str) -> bool:
 
 
 def client_from_env(transport=None) -> ClaudeClient:
-    key = api_key()
-    if not key:
-        raise BraindumpError("unconfigured", "ANTHROPIC_API_KEY is not set")
+    problem = key_problem()
+    if problem:
+        raise BraindumpError("unconfigured", problem)
     if not _base_is_safe(base_url()):
         raise BraindumpError("unconfigured", "KIROS_BRAINDUMP_BASE must be https (or http on loopback)")
-    return ClaudeClient(key, transport=transport)
+    return ClaudeClient(api_key(), transport=transport)
 
 
 # --- Orchestration --------------------------------------------------------------------

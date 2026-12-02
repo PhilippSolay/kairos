@@ -55,7 +55,7 @@ DUMP = ("ok so um I need to send the revised quote to bluebird cafe by friday, "
 
 PRICES = {"claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50), "claude-opus-5-5": (4.0, 20.0)}
 
-KEY_PREFIX = "sk-ant-"              # every Anthropic credential starts like this
+KEY_PREFIX = braindump.KEY_PREFIX   # every Anthropic credential starts like this
 KEY_ALPHABET = frozenset(string.ascii_letters + string.digits + "-_")
 KEY_QUOTES = "\"'`“”‘’"
 KEY_MIN_LENGTH = 40                 # a full key is around 100 characters; under this it was cut off
@@ -80,6 +80,11 @@ def key_hint(key: str) -> str:
     if not key.startswith(KEY_PREFIX):
         if KEY_PREFIX in key:
             return "there is extra text before the key (a NAME= prefix, a quote, paste leftovers) — enter the key alone"
+        if key.startswith("sk-proj-"):
+            return ("that is an OpenAI key (theirs start with sk-proj-) — the brain dump talks to Claude and needs "
+                    "an Anthropic API key from the Claude Console")
+        if key.startswith("sk-"):
+            return "that looks like another provider's key — Anthropic's start with %s" % KEY_PREFIX
         return "that does not look like an Anthropic API key (they start with %s) — wrong clipboard?" % KEY_PREFIX
     odd = sorted({kind for kind in map(_odd_kind, key) if kind})
     if odd:
@@ -122,6 +127,11 @@ def next_weekday(today: date, weekday: int) -> date:
 def main() -> int:
     if not braindump.api_key():
         print("Set ANTHROPIC_API_KEY first (this script makes one real, billed request).")
+        return 2
+    problem = braindump.key_problem()
+    if problem:                                           # somebody else's secret: it stays here
+        print("NOT SENT  %s" % problem)
+        print("          %s" % key_hint(braindump.api_key()))
         return 2
     today, model = date.today(), braindump.model_name()
     print("model: %s   base: %s   today: %s" % (model, braindump.base_url(), today.strftime("%A %Y-%m-%d")))

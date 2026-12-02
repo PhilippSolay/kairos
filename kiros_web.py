@@ -1618,8 +1618,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- Brain dump (session auth; mode-gated in do_POST; see docs/braindump.md) --
     def _braindump_ready(self, user) -> bool:
-        """What /api/me advertises: allowed for this user AND a key is configured."""
-        return braindump_allowed(user) and bool(braindump.api_key())
+        """What /api/me advertises: allowed for this user AND a usable key is configured."""
+        return braindump_allowed(user) and not braindump.key_problem()
 
     def _braindump_fail(self, kind: str) -> None:
         status, text = BRAINDUMP_ERRORS.get(kind, BRAINDUMP_ERRORS["upstream"])
@@ -1661,7 +1661,7 @@ class Handler(BaseHTTPRequestHandler):
         text = text.strip()
         if len(text) > braindump.MAX_DUMP_CHARS:
             return self._braindump_fail("too_long")
-        if not braindump.api_key():
+        if braindump.key_problem():         # no key, or one that is not Anthropic's (never sent)
             return self._braindump_fail("unconfigured")
         if braindump_tasks(self._board(uid), dump_id):
             return self._braindump_reply(uid, dump_id, created=0, replayed=True)
@@ -1734,7 +1734,8 @@ def main() -> None:
     if DEV:
         print("  ⚠ DEV mode: cookies not Secure + reset links exposed. Localhost only.")
     if BRAINDUMP_MODE in ("admin", "all"):
-        state = "model %s" % braindump.model_name() if braindump.api_key() else "⚠ ANTHROPIC_API_KEY missing — hidden"
+        problem = braindump.key_problem()
+        state = "⚠ %s — hidden" % problem if problem else "model %s" % braindump.model_name()
         print("  Brain dump: %s (%s)" % (BRAINDUMP_MODE, state))
     elif BRAINDUMP_MODE:
         print("  ⚠ KIROS_BRAINDUMP=%r is neither 'admin' nor 'all' — brain dump stays off." % BRAINDUMP_MODE)

@@ -17,6 +17,7 @@ import unittest
 import urllib.error
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 import braindump
 import braindump_smoke
@@ -717,7 +718,7 @@ class TestEnvConfig(_CleanEnv):
     def test_the_base_url_must_be_https_or_loopback_http(self):
         # The key travels in a header: plain http to another host would send it in clear,
         # and a file:/data: scheme has no business here at all.
-        os.environ["ANTHROPIC_API_KEY"] = "sk-live"
+        os.environ["ANTHROPIC_API_KEY"] = "sk-ant-live"
         for bad in ("http://example.com", "http://10.0.0.5:8000", "file:///etc/passwd", "ftp://x", "api.anthropic.com",
                     "https://", "https://[not-an-address"):
             os.environ["KIROS_BRAINDUMP_BASE"] = bad
@@ -733,6 +734,38 @@ class TestEnvConfig(_CleanEnv):
         client = braindump.client_from_env()
         self.assertEqual(client.base, "http://127.0.0.1:9")
 
+    def test_a_key_from_another_provider_is_never_sent_to_anthropic(self):
+        # It happened: an OpenAI key (sk-proj-…) on the clipboard went out to Anthropic's
+        # API in the x-api-key header. A key that is not Anthropic's is somebody else's
+        # secret — it is refused before a client even exists.
+        for foreign in ("sk-proj-" + "q7" * 30, "sk-" + "q7" * 24, "hunter2", "Bearer abc"):
+            os.environ["ANTHROPIC_API_KEY"] = foreign
+            self.assertIn("not an Anthropic key", braindump.key_problem(), foreign[:8])
+            with self.assertRaises(braindump.BraindumpError) as cm:
+                braindump.client_from_env()
+            self.assertEqual(cm.exception.kind, "unconfigured")
+            self.assertNotIn(foreign, str(cm.exception))             # and it is not quoted in the log either
+
+    def test_the_check_is_about_the_host_not_the_spelling_of_the_base(self):
+        os.environ["ANTHROPIC_API_KEY"] = "sk-proj-" + "q7" * 30
+        for same_host in ("https://api.anthropic.com/", "https://API.Anthropic.com", "https://api.anthropic.com:443"):
+            os.environ["KIROS_BRAINDUMP_BASE"] = same_host
+            self.assertIn("not an Anthropic key", braindump.key_problem(), same_host)
+
+    def test_an_anthropic_shaped_key_passes_the_check(self):
+        os.environ["ANTHROPIC_API_KEY"] = "sk-ant-" + "api03-" + "x" * 20
+        self.assertEqual(braindump.key_problem(), "")
+        self.assertEqual(braindump.client_from_env().base, "https://api.anthropic.com")
+
+    def test_a_stub_or_gateway_on_another_host_may_use_its_own_key_format(self):
+        os.environ["ANTHROPIC_API_KEY"] = "gateway-token-123"
+        for elsewhere in ("http://127.0.0.1:9", "https://llm-gateway.example"):
+            os.environ["KIROS_BRAINDUMP_BASE"] = elsewhere
+            self.assertEqual(braindump.key_problem(), "", elsewhere)
+
+    def test_no_key_is_a_problem_too(self):
+        self.assertIn("not set", braindump.key_problem())
+
 
 # --- The live smoke script: a rejected key ---------------------------------------------
 class TestSmokeScriptOnARejectedKey(_CleanEnv):
@@ -742,6 +775,14 @@ class TestSmokeScriptOnARejectedKey(_CleanEnv):
 
     # The right shape, assembled at runtime; not a real key (and not a literal one in this file).
     SHAPED = "sk-ant-" + "api03-" + "Ab3_x-" * 15 + "AA"
+
+    @staticmethod
+    def secret_part(key):
+        """A key minus its public, format-only prefix (which a hint may name)."""
+        for prefix in ("sk-ant-api03-", "sk-ant-oat01-", "sk-ant-admin01-", "sk-proj-"):
+            if key.startswith(prefix):
+                return key[len(prefix):]
+        return key
 
     def assertNoPartOf(self, secret, text):
         windows = {secret[i:i + 8] for i in range(len(secret) - 7)}
@@ -757,11 +798,36 @@ class TestSmokeScriptOnARejectedKey(_CleanEnv):
                  ("sk-ant-" + "oat01-" + "z9" * 40, "sign-in"),
                  ("sk-ant-" + "admin01-" + "z9" * 40, "Admin"),
                  (self.SHAPED[:30], "cut off"),
+                 ("sk-proj-" + "q7Zk" * 15, "OpenAI"),
+                 ("sk-or-v1-" + "q7Zk" * 12, "another provider"),
                  ("correct-horse-battery-staple", "does not look like")]
         for key, expected in cases:
             hint = braindump_smoke.key_hint(key)
             self.assertIn(expected, hint, key[:12])
-            self.assertNoPartOf(key[13:] if key.startswith("sk-ant-") else key, hint)
+            self.assertNoPartOf(self.secret_part(key), hint)
+
+    def test_a_key_from_another_provider_is_not_sent_at_all(self):
+        # Default base = the real API. The script must stop before the network.
+        os.environ["ANTHROPIC_API_KEY"] = "sk-proj-" + "q7Zk" * 15
+        nothing = AssertionError("nothing may be sent")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                mock.patch.object(braindump, "extract_tasks", side_effect=nothing), \
+                mock.patch.object(braindump._OPENER, "open", side_effect=nothing):
+            code = braindump_smoke.main()
+        text = out.getvalue()
+        self.assertEqual(code, 2)
+        self.assertIn("NOT SENT", text)
+        self.assertIn("OpenAI", text)
+        self.assertNoPartOf("q7Zk" * 15, text)
+
+    def test_without_a_key_it_only_asks_for_one(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                mock.patch.object(braindump, "extract_tasks", side_effect=AssertionError("nothing may be sent")):
+            code = braindump_smoke.main()
+        self.assertEqual(code, 2)
+        self.assertIn("Set ANTHROPIC_API_KEY first", out.getvalue())
 
     def test_a_401_prints_the_hint_and_never_the_key(self):
         claude = FakeClaude()

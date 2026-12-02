@@ -142,7 +142,7 @@ ANTHROPIC_API_KEY=sk-ant-...
 | Var | Default | Meaning |
 |-----|---------|---------|
 | `KIROS_BRAINDUMP` | *(off)* | `admin` / `all`; anything else keeps it off (endpoints 404, no button). `all` means anyone who signs up — and signup is open |
-| `ANTHROPIC_API_KEY` | — | the server's key — never logged, never sent to the browser |
+| `ANTHROPIC_API_KEY` | — | the server's key — never logged, never sent to the browser. Must be an Anthropic key (`sk-ant-…`); anything else is treated as missing and never sent |
 | `KIROS_BRAINDUMP_MODEL` | `claude-sonnet-5-5` | `claude-haiku-5-5` is ~20× cheaper |
 | `KIROS_BRAINDUMP_RATE_MAX` | `20` | sorts per user per hour |
 | `KIROS_BRAINDUMP_GLOBAL_MAX` | `200` | sorts per hour across all non-admin users — what strangers can spend in `all` mode (admins: own quota only) |
@@ -153,8 +153,8 @@ the caps above bound the bill (a sort is ~1¢, at most ~15¢), the workspace lim
 Check: the container log prints `Brain dump: admin (model …)` on boot (or a warning if the key
 is missing); `/api/me` returns `"braindump": true`; a mic button sits above the **+**.
 
-The HTTP wire is tested against a local stub, not the real API. Run the live smoke once with a
-real key before relying on it (one request, ~1¢):
+The test suites run against a local stub, not the real API. The live smoke passed on 2026-12-02;
+run it again with the deploy's key, and after changing the model (one request, ~1¢):
 
 ```bash
 printf 'Anthropic API key (hidden): ' && read -rs ANTHROPIC_API_KEY && echo && ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" python3 braindump_smoke.py; unset ANTHROPIC_API_KEY

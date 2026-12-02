@@ -1,8 +1,9 @@
 # Brain dump — dictate → AI-sorted Inbox tasks
 
 **Status:** built 2026-12-02 · **not deployed** (flag off by default) · **Owner:** Philipp
-**Not yet verified against the real Claude API** — everything is tested against a local fake;
-run the live smoke test below once before relying on it.
+**Verified against the real Claude API on 2026-12-02** (live smoke test below: request accepted,
+answer parsed, all expectations met). The test suites themselves run against a local fake —
+re-run the smoke test after changing the model or the request shape.
 
 **Scope**
 
@@ -183,7 +184,7 @@ Gains `"braindump": true|false` — true only when the mode allows this user **a
 | Var | Default | Meaning |
 |-----|---------|---------|
 | `KIROS_BRAINDUMP` | *(off)* | `admin` = admins only · `all` = every account, and **signup is open — so anyone on the internet** · anything else = off (a warning is logged for an unrecognised value) |
-| `ANTHROPIC_API_KEY` | — | required when on; never logged, never sent to the browser |
+| `ANTHROPIC_API_KEY` | — | required when on; never logged, never sent to the browser. Must be an Anthropic key (`sk-ant-…`): anything else counts as not set — the button stays hidden, the boot log says why, and the value is never sent |
 | `KIROS_BRAINDUMP_MODEL` | `claude-sonnet-5-5` | e.g. `claude-haiku-5-5` (~20× cheaper) or `claude-opus-5-5` |
 | `KIROS_BRAINDUMP_RATE_MAX` | `20` | sorts per user per hour |
 | `KIROS_BRAINDUMP_GLOBAL_MAX` | `200` | sorts per hour across all **non-admin** users together — what strangers can spend in `all` mode. Admins are outside it (own quota only), so it can't be used to lock you out |
@@ -237,6 +238,11 @@ it; all inside one 90-second budget.
   their text back, anyone else gets an empty box.
 - The key is only ever sent to `https://` (or loopback `http://`), in a header; redirects are
   not followed; `ANTHROPIC_BASE_URL` is ignored.
+- Only an Anthropic key is ever sent to Anthropic. A value in `ANTHROPIC_API_KEY` that does not
+  start with `sk-ant-` is somebody else's secret (an OpenAI key from the clipboard, say), and a
+  header to `api.anthropic.com` would disclose it — so it is refused before any request is
+  built (`braindump.key_problem`). Another host set via `KIROS_BRAINDUMP_BASE` (the test stub)
+  may use its own key format.
 - The server log gets reasons only (`[braindump] busy: overloaded_error: …`) — never the key,
   never the dump text.
 
@@ -287,8 +293,15 @@ refused, before the request was even looked at — it says nothing about the req
 The script then adds one line on what is wrong with the key's shape (quotes around it, a
 `NAME=` prefix, a sign-in token instead of an API key, cut off, …) without printing any of it.
 
-**2026-12-02:** the first live run got exactly that 401. The request format is therefore
-still unverified against the real API.
+A key that is not Anthropic's at all is not sent: the script prints `NOT SENT` and the same
+kind of hint, and makes no request.
+
+**2026-12-02:** the first live runs got exactly that 401 — the key entered belonged to
+another provider, and it went out to Anthropic's API in the header (hence the guard above).
+With an Anthropic key the run then passed: HTTP 200 in 2.7 s on `claude-sonnet-5-5`, the
+refusal-fallback beta accepted, 1424 tokens in / 173 out (≈ $0.005), three tasks, and all seven
+expectations met (category, existing project spelling, "by friday" → the date, "half an hour"
+→ 30m).
 
 ## Not built (deliberately)
 
