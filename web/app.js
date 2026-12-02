@@ -29,6 +29,7 @@ async function api(path, opts) {
     if (!res.ok) throw new Error(`${path} → ${res.status}`);
     const data = await res.json();
     setNetState(true);                                         // a real response → online
+    if (method === "GET" && path === "/api/me") await confirmAccount(data);  // whose session → whose offline store
     if (method === "GET") kirosOffline.snapshotPut(path, data);  // remember for offline (best-effort)
     return data;
   } catch (err) {
@@ -41,7 +42,8 @@ async function api(path, opts) {
       // Queueable write → enqueue + optimistically apply; the caller's reload re-renders it.
       if (method === "POST" && OFFLINE_WRITES.has(path)) {
         setNetState(false);
-        return kirosOffline.queueWrite(path, JSON.parse(opts.body || "{}"));
+        const queued = await kirosOffline.queueWrite(path, JSON.parse(opts.body || "{}"));
+        if (queued) return queued;                             // null → no known account to queue it for: the write fails
       }
     }
     throw err;
@@ -102,10 +104,22 @@ async function syncNow() {
   }
 }
 
+// Offline data is kept per account (offline.js), and only a fresh /api/me can say whose
+// session this is — until then nothing is cached or queued. An account that has just
+// been named may have writes waiting from before its last session expired: flush them
+// (in the background — api() must not wait on IndexedDB). Never throws: best-effort.
+async function confirmAccount(me) {
+  try {
+    if (!(await kirosOffline.identify(me && me.email))) return;
+    updatePending().then(() => { if (netOnline && pendingCount) syncNow(); });
+  } catch (e) { /* carry on without the offline store */ }
+}
+
 window.addEventListener("offline", () => setNetState(false));
 window.addEventListener("online", () => { setNetState(true); syncNow(); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && netOnline && pendingCount) syncNow(); });
-kirosOffline.setOnChange(updatePending);   // queueWrite/drain bump the count → chip refreshes
+kirosOffline.start();                      // note the login session this page belongs to, before any request
+kirosOffline.setOnChange(updatePending);   // identify/queueWrite/drain/forget change the count → chip refreshes
 const netPillEl = document.getElementById("net-pill");
 if (netPillEl) netPillEl.addEventListener("click", syncNow);
 const isWebUrl = (u) => /^https?:\/\//i.test(u || "");   // a real, clickable source link — not a local description key
@@ -2547,7 +2561,11 @@ async function profPost(path, data) {
     body: JSON.stringify(data),
   });
   const body = await res.json().catch(() => ({}));
-  return { ok: res.ok && !body.error, body };
+  const ok = res.ok && !body.error;
+  // Deactivated: the account is gone from this device, so its offline cache + queued writes go too
+  // (done here, before the #prof-deact-go handler navigates away).
+  if (ok && path === "/api/profile/deactivate") await kirosOffline.forget();
+  return { ok, body };
 }
 function initProfile() {
   const setMsg = (id, text, ok) => { const m = $(id); if (m) { m.textContent = text; m.classList.toggle("ok", !!ok); } };
@@ -2882,6 +2900,7 @@ const accountBtn = $("#account-btn");
 if (accountBtn) accountBtn.onclick = (e) => { e.stopPropagation(); $("#account-menu").classList.toggle("open"); };
 const logoutBtn = $("#account-logout");
 if (logoutBtn) logoutBtn.onclick = async () => {
+  await kirosOffline.forget();   // the account's offline cache + queued writes leave this device with it (an expired session keeps them)
   try { await api("/api/auth/logout", { method: "POST" }); } catch (e) { /* fall through to login */ }
   location.href = "/login";
 };
