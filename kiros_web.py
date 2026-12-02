@@ -597,6 +597,13 @@ def tasks_payload(board, today: date, descs: dict) -> dict:
 
 
 # --- iCalendar feed -----------------------------------------------------------
+# A due date further than this from today is a slip of the keyboard, not a plan. The
+# feed leaves that task out instead of failing on it (due:9999-12-31 overflowed at
+# `day + 1`), so one odd date can never cost a user their whole calendar — whichever
+# way the date reached the board (editor, ingest, or a hand-edited file).
+ICS_HORIZON_DAYS = 365 * 100
+
+
 def _ics_escape(text: str) -> str:
     # CRLF and a lone CR are line breaks too. Left raw, a CR ends the content line for
     # lenient calendar clients, so a note could add properties or a whole event.
@@ -654,6 +661,8 @@ def ics_for(board, today, descs: dict, comps: list) -> str:
     for lane in kiros.LANES:
         for t in board.sections.get(lane, []):
             if t.done or t.delegate or not t.due:
+                continue
+            if abs((t.due - today).days) > ICS_HORIZON_DAYS:
                 continue
             key = (t.due.isoformat(), t.title)
             if key not in seen:

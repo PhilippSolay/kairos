@@ -379,6 +379,23 @@ class TestInputHardening(_ServerCase):
             self.assertEqual((status, body["ok"]), (200, True), repr(lane))
         self.assertEqual(self._shape(), (lines + 6, tasks + 6, fronts, companies))
 
+    def test_absurd_due_date_does_not_take_the_calendar_feed_down(self):
+        c = self.client
+        soon = datetime.date.today() + datetime.timedelta(days=3)
+        for title, due in (("end of time", "9999-12-31"), ("year one", "0001-01-01"),
+                           ("sane deadline", soon.isoformat())):
+            status, _ = c.post("/api/task/save", {"lane": "inbox", "fields": {
+                "title": title, "front": "PR-HOME", "due": due}})
+            self.assertEqual(status, 200, title)
+        token = c.get("/api/me")[1]["icsToken"]
+        status, ctype, raw, _ = c.get_raw("/u/%s/kiros.ics" % token)     # used to drop the connection
+        self.assertEqual(status, 200)
+        feed = raw.decode("utf-8")
+        self.assertIn("BEGIN:VCALENDAR", feed)
+        self.assertIn("DTSTART;VALUE=DATE:%s" % soon.strftime("%Y%m%d"), feed)
+        self.assertNotIn("DATE:9999", feed)
+        self.assertNotIn("DATE:0001", feed)
+
     def test_structure_names_cannot_inject_lines(self):
         c = self.client
         for ch in ("\n", "\x85"):
@@ -448,6 +465,33 @@ class TestCalendarFeed(unittest.TestCase):
         self.assertEqual(lines.count("BEGIN:VEVENT"), honest.count("BEGIN:VEVENT"))   # same events as an honest note
         self.assertEqual(lines.count("END:VEVENT"), honest.count("END:VEVENT"))
         self.assertFalse(any(ln.startswith("SUMMARY:forged") for ln in lines))
+
+    def _event_days(self, task_lines: str) -> set:
+        return {ln.rsplit(":", 1)[1] for ln in self._content_lines(self._feed(task_lines))
+                if ln.startswith("DTSTART")}
+
+    def test_absurd_due_dates_are_left_out_instead_of_breaking_the_feed(self):
+        # due:9999-12-31 used to raise OverflowError (day + 1) and fail the whole feed.
+        days = self._event_days("\n".join([
+            "- [ ] (PR-HOME) End of time · est:30m · due:9999-12-31",
+            "- [ ] (PR-HOME) Year one · est:30m · due:0001-01-01",
+            "- [ ] (PR-HOME) Real deadline · est:30m · due:2026-06-10"]))
+        self.assertEqual(days, {"20260606", "20260610"})        # today's plan + the one real deadline
+
+    def test_due_date_horizon_boundary(self):
+        horizon = datetime.timedelta(days=self.kw.ICS_HORIZON_DAYS)
+        one_day = datetime.timedelta(days=1)
+        task = "- [ ] (PR-HOME) Edge · est:30m · due:%s"
+        for due, shown in ((self.TODAY + horizon, True), (self.TODAY + horizon + one_day, False),
+                           (self.TODAY - horizon, True), (self.TODAY - horizon - one_day, False)):
+            days = self._event_days(task % due.isoformat())
+            self.assertEqual(due.strftime("%Y%m%d") in days, shown, due.isoformat())
+
+    def test_overdue_and_far_but_sane_deadlines_still_appear(self):
+        days = self._event_days("\n".join([
+            "- [ ] (PR-HOME) Long overdue · est:30m · due:2019-01-15",
+            "- [ ] (PR-HOME) Ten years out · est:30m · due:2036-06-06"]))
+        self.assertEqual(days, {"20260606", "20190115", "20360606"})
 
 
 if __name__ == "__main__":
