@@ -514,6 +514,59 @@ class TestBoardSizeCap(_ServerCase):
         self.assertEqual((status, body["ok"]), (200, True))
 
 
+class TestStarterBoardRoundTrip(unittest.TestCase):
+    """The hardening only changes what gets WRITTEN for hostile input. A board that
+    already exists must read, and be re-written, exactly as before — checked on the
+    board every new user starts with. (Passes on the pre-hardening code too.)"""
+
+    def setUp(self):
+        import kiros
+        import kiros_web
+        self.kiros, self.board_text = kiros, kiros_web.STARTER_BOARD
+
+    def test_parsed_shape_is_unchanged(self):
+        board = self.kiros.parse_board(self.board_text)
+        self.assertEqual(board.companies, ["Acme Studio", "Northwind", "Personal"])
+        self.assertEqual(list(board.fronts), ["AS-DES", "AS-SALE", "NW-APP", "NW-MKT", "PR-HLTH", "PR-HOME"])
+        self.assertEqual({lane: len(tasks) for lane, tasks in board.sections.items()},
+                         {"active": 3, "today": 2, "inbox": 1, "parking": 1})
+        self.assertEqual(board.inbox_raw, [])
+        self.assertEqual((board.weights["stale_cap"], board.weights["day_capacity"]), (0.6, 6.0))
+
+    def test_every_task_and_category_line_reformats_to_itself(self):
+        k, tasks, fronts = self.kiros, 0, 0
+        for line in self.board_text.splitlines():
+            task, front = k.parse_task(line), k.parse_front(line)
+            if task:
+                tasks += 1
+                self.assertEqual(k.format_task_line(task), line)
+            if front:
+                fronts += 1
+                self.assertEqual(k.format_front_line(front.code, front.name, front.surface,
+                                                     front.importance, front.urgency), line)
+        self.assertEqual((tasks, fronts), (7, 6))                # the loop really covered the board
+
+    def test_writes_that_net_to_nothing_leave_the_file_byte_identical(self):
+        k = self.kiros
+        fh = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+        fh.write(self.board_text)
+        fh.close()
+        path, original = fh.name, Path(fh.name).read_bytes()
+
+        line = k.format_task_line(k.Task(title="temporary", front="PR-HOME"))
+        self.assertTrue(k.add_task_line(path, "active", line) and k.remove_line(path, line))
+        self.assertTrue(k.add_capture(path, "temporary thought") and k.remove_line(path, "- temporary thought"))
+        self.assertTrue(k.add_company(path, "Temp Co") and k.remove_company(path, "Temp Co"))
+        self.assertTrue(k.add_front(path, "PR-TEMP", "Temp", "Personal", 3) and k.remove_front(path, "PR-TEMP"))
+        self.assertTrue(k.rename_company(path, "Northwind", "Northwind X")
+                        and k.rename_company(path, "Northwind X", "Northwind"))
+        self.assertTrue(k.update_front(path, "AS-DES", importance=3, name="Design"))
+        dentist = "- [ ] (PR-HLTH) Book the dentist · importance:3 · urgency:3 · est:30m"
+        self.assertTrue(k.toggle_task_done(path, dentist, True)
+                        and k.toggle_task_done(path, dentist.replace("[ ]", "[x]"), False))
+        self.assertEqual(Path(path).read_bytes(), original)
+
+
 class TestClientAddress(unittest.TestCase):
     """What the login / signup rate limiters key on. Only the entry the nearest proxy
     wrote is trustworthy, and a proxy always writes LAST — anything before it came
