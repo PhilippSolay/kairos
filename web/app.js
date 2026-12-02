@@ -531,7 +531,6 @@ async function loadManage() {
   updateLaneLabel();
   buildSortMenu();
   updateSortLabel();
-  fillDatalist($("#groups"), [...new Set(mg.tasks.map((t) => t.group).filter(Boolean))].sort());
   renderIntake();
   renderTable();
 }
@@ -754,8 +753,45 @@ function edStep(delta) {
   if (i >= 0 && i < edRows.length) openEditor(edRows[i]);
 }
 function frontsForCompany(company) { return mg.fronts.filter((f) => f.surface === company); }
+// Company → its Category options + its Project suggestions.
 function populateFronts(company, selected) {
   fillSelect($("#ed-front"), frontsForCompany(company).map((f) => [f.code, f.name]), selected, "Select");
+  fillDatalist($("#groups"), projectsForCompany(company));
+}
+
+// --- Projects belong to a company -------------------------------------------
+// A Project (a task's `group`) has no registry: it belongs to the company its
+// tasks are filed under — the same link the server uses to give a category-less
+// task its project's company (kiros.task_company), which arrives as t.company.
+// `skipRaw` leaves the open task out, so it can't vouch for its own project.
+function projectIndex(skipRaw) {
+  const idx = new Map();   // lowercased name → { name, companies: Set }
+  (mg.tasks || []).forEach((t) => {
+    const name = (t.group || "").trim();
+    if (!name || (skipRaw && t.raw === skipRaw)) return;
+    const key = name.toLowerCase();
+    if (!idx.has(key)) idx.set(key, { name, companies: new Set() });
+    if (t.company) idx.get(key).companies.add(t.company);
+  });
+  return idx;
+}
+// A company's projects, A–Z — every project when no company is picked.
+function projectsForCompany(company) {
+  return [...projectIndex().values()]
+    .filter((p) => !company || p.companies.has(company))
+    .map((p) => p.name)
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+}
+function projectInfo(name, skipRaw) { return projectIndex(skipRaw).get((name || "").trim().toLowerCase()); }
+// The one company a project belongs to — "" when it's new or spans several.
+function companyForProject(name, skipRaw) {
+  const p = projectInfo(name, skipRaw);
+  return p && p.companies.size === 1 ? [...p.companies][0] : "";
+}
+// Is this a project of other companies only? (New / unlinked projects fit anywhere.)
+function projectBelongsElsewhere(name, company, skipRaw) {
+  const p = projectInfo(name, skipRaw);
+  return !!(p && company && p.companies.size && !p.companies.has(company));
 }
 
 // --- Quick entry: structured task creation from the title field -------------
@@ -771,7 +807,7 @@ const qe = { active: false, stage: null, hi: 0, rows: [], busy: false };
 function qeInput() { return $("#editor-panel").elements.title; }
 function qeMenu() { return $("#qe-menu"); }
 function qeCompany() { return $("#editor-panel").elements.company.value; }
-function qeGroups() { return [...new Set(mg.tasks.map((t) => t.group).filter(Boolean))].sort(); }
+function qeGroups() { return projectsForCompany(qeCompany()); }
 function qeNext(stage) { return QE_STAGES[QE_STAGES.indexOf(stage) + 1]; }
 
 function qeClose() {
@@ -879,6 +915,10 @@ async function qeCommit(c) {
     if (code) populateFronts(qeCompany(), code);   // rebuilds with the new front + selects it
   } else {
     f.group.value = c.value;
+    if (!f.company.value) {                  // project with no company → its company follows it
+      const co = companyForProject(c.value, f.originalRaw.value);
+      if (co) { f.company.value = co; populateFronts(co, ""); }
+    }
   }
 }
 
@@ -2198,7 +2238,14 @@ $("#ed-prev").onclick = () => edStep(-1);
 $("#ed-next").onclick = () => edStep(1);
 $("#ed-info").onclick = () => $("#ed-tips").classList.add("show");
 $("#ed-tips-x").onclick = () => $("#ed-tips").classList.remove("show");
-$("#ed-company").onchange = (e) => { populateFronts(e.target.value); scheduleSave(false, 250); };
+// Changing Company re-files the task: its Category resets, and a Project of
+// another company doesn't come along (projects belong to their company).
+$("#ed-company").onchange = (e) => {
+  const f = $("#editor-panel").elements;
+  populateFronts(e.target.value);
+  if (projectBelongsElsewhere(f.group.value, e.target.value, f.originalRaw.value)) f.group.value = "";
+  scheduleSave(false, 250);
+};
 $("#ed-front").onchange = () => scheduleSave(false, 250);
 {
   const ef = $("#editor-panel").elements;
@@ -2206,6 +2253,10 @@ $("#ed-front").onchange = () => scheduleSave(false, 250);
   ef.title.onkeydown = qeOnKeydown;
   ef.title.onblur = () => { if (qe.active) setTimeout(() => { if (qe.active) qeExitAsTitle(); }, 150); };
   ef.group.oninput = () => scheduleSave(false, 700);
+  ef.group.onchange = () => {              // Project picked with no Company → fill in its company
+    const co = ef.company.value ? "" : companyForProject(ef.group.value, ef.originalRaw.value);
+    if (co) { ef.company.value = co; populateFronts(co, ""); }
+  };
   ef.description.oninput = () => scheduleSave(false, 700);
   ef.delegate.oninput = () => scheduleSave(false, 700);
   ef.due.onchange = () => { updateDateChips(ef.due.value); scheduleSave(false, 250); };

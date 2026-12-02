@@ -376,8 +376,7 @@ def log_completion(path: Path, entry: dict) -> None:
 
 
 def _task_company(board, t) -> str:
-    f = board.fronts.get(t.front)
-    return (f.surface if f else "") or "—"
+    return kiros.task_company(board, t) or "—"
 
 
 def _open_tasks(board) -> list:
@@ -462,7 +461,7 @@ def task_dict(task, board, today: date, score=None, lane: str = "", descriptions
     front = board.fronts.get(task.front)
     d = {
         "title": task.title, "front": task.front, "frontName": front.name if front else "",
-        "group": task.group, "company": front.surface if front else "",
+        "group": task.group, "company": kiros.task_company(board, task),
         "importance": task.importance, "urgency": task.urgency, "est": task.est,
         "effort": effort_of(task.est),   # numeric effort (EST_EFFORT points) for client-side column totals
         "due": task.due.isoformat() if task.due else None, "energy": task.energy,
@@ -612,8 +611,7 @@ def _ics_fold(line: str) -> str:
     return "\r\n".join(chunks)
 
 
-def _event_summary(task, front) -> str:
-    company = (front.surface if front else "") or ""
+def _event_summary(task, front, company: str = "") -> str:
     project = front.name.split("—")[0].strip() if front else ""
     if project and project != company:
         return f"{company}: {project}: {task.title}"
@@ -622,7 +620,7 @@ def _event_summary(task, front) -> str:
     return task.title
 
 
-def _vevent(day, task, front, descs) -> list:
+def _vevent(day, task, front, descs, company: str = "") -> list:
     ymd, nxt = day.strftime("%Y%m%d"), (day + timedelta(days=1)).strftime("%Y%m%d")
     uid = "kiros-%s-%s@kiros.local" % (ymd, hashlib.md5(task.title.encode("utf-8")).hexdigest()[:8])
     eff = {"S": "small", "M": "medium", "L": "big", "XL": "huge"}.get(task.est, task.est)
@@ -632,13 +630,12 @@ def _vevent(day, task, front, descs) -> list:
         parts.append(note)
     if task.url and task.url.startswith(("http://", "https://")):   # only real web links; not local desc keys
         parts.append(task.url)
-    company = (front.surface if front else "") or "Kiros"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return ["BEGIN:VEVENT", "UID:%s" % uid, "DTSTAMP:%s" % stamp,
             "DTSTART;VALUE=DATE:%s" % ymd, "DTEND;VALUE=DATE:%s" % nxt,
-            "SUMMARY:%s" % _ics_escape(_event_summary(task, front)),
+            "SUMMARY:%s" % _ics_escape(_event_summary(task, front, company)),
             "DESCRIPTION:%s" % _ics_escape("\n\n".join(parts)),
-            "CATEGORIES:%s" % _ics_escape(company), "TRANSP:TRANSPARENT", "END:VEVENT"]
+            "CATEGORIES:%s" % _ics_escape(company or "Kiros"), "TRANSP:TRANSPARENT", "END:VEVENT"]
 
 
 def ics_for(board, today, descs: dict, comps: list) -> str:
@@ -665,7 +662,8 @@ def ics_for(board, today, descs: dict, comps: list) -> str:
              "X-WR-CALDESC:Your right-sized day + deadlines",
              "REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H"]
     for day, task in events:
-        lines += _vevent(day, task, board.fronts.get(task.front), descs)
+        lines += _vevent(day, task, board.fronts.get(task.front), descs,
+                         kiros.task_company(board, task))
     lines.append("END:VCALENDAR")
     return "\r\n".join(_ics_fold(ln) for ln in lines) + "\r\n"
 
@@ -1311,12 +1309,11 @@ class Handler(BaseHTTPRequestHandler):
                     else raw.replace("[x]", "[ ]", 1).replace("[X]", "[ ]", 1)).strip()
         kiros.add_task_line(bp, "done" if done else "active", new_line)
         if done and t:
-            front = self._board(uid).fronts.get(t.front)
             log_completion(done_file(uid), {
                 "date": date.today().isoformat(),
                 "ts": datetime.now().isoformat(timespec="seconds"),
                 "title": t.title, "front": t.front,
-                "company": front.surface if front else "", "est": t.est})
+                "company": kiros.task_company(self._board(uid), t), "est": t.est})
         self._json({"ok": True})
 
     def _task_save(self, uid: str, bp: str, body: dict) -> None:

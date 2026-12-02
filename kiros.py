@@ -186,6 +186,7 @@ class Board:
     sections: dict = field(default_factory=dict)       # bucket -> list[Task]
     inbox_raw: list = field(default_factory=list)      # raw capture lines (no checkbox)
     companies: list = field(default_factory=list)      # company/context registry (ordered)
+    project_links: dict = field(default_factory=dict)  # project key -> companies it's filed under
 
 
 def parse_board(text: str) -> Board:
@@ -217,12 +218,45 @@ def parse_board(text: str) -> Board:
                 board.sections.setdefault(bucket, []).append(task)
             elif bucket == "inbox" and line.strip().startswith("- "):
                 board.inbox_raw.append(line.strip()[2:].strip())
+    board.project_links = link_projects(board)   # after the loop: fronts may follow tasks
     return board
 
 
 def _norm(s: str) -> str:
     """Match key for taxonomy comparison — case- and whitespace-insensitive."""
     return (s or "").strip().casefold()
+
+
+def link_projects(board: Board) -> dict:
+    """Which companies each Project (a task's `group`) belongs to: the companies
+    of the Categories its tasks are filed under. Keyed by `_norm(project)`, values
+    are tuples in first-seen order. A project lives only on its tasks — there's no
+    registry to drift — so it's linked the moment one of its tasks is filed under
+    a category, and gone with its last task. Category-less tasks never vouch."""
+    links: dict = {}
+    for tasks in board.sections.values():
+        for t in tasks:
+            front = board.fronts.get(t.front)
+            key = _norm(t.group)
+            if key and front and front.surface and front.surface not in links.get(key, ()):
+                links[key] = links.get(key, ()) + (front.surface,)
+    return links
+
+
+def project_company(board: Board, project: str) -> str:
+    """The one company a project belongs to — "" when it's unknown or filed under
+    several companies (ambiguous: better no company than a wrong one)."""
+    companies = board.project_links.get(_norm(project), ())
+    return companies[0] if len(companies) == 1 else ""
+
+
+def task_company(board: Board, task: Task) -> str:
+    """A task's company: its Category's, else — filed under a Project but no
+    Category — the company that Project belongs to."""
+    front = board.fronts.get(task.front)
+    if front and front.surface:
+        return front.surface
+    return project_company(board, task.group)
 
 
 def resolve_front(board: Board, explicit_front: str, company: str, category: str) -> str:
