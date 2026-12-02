@@ -609,7 +609,7 @@ def reorder_section(path: str, bucket_keyword: str, ordered_raws: list[str]) -> 
 
 def add_company(path: str, name: str) -> bool:
     """Add a company/context to the registry section. Returns False if blank or duplicate."""
-    name = name.strip()
+    name = _oneline(name).strip()          # one registry entry = one line (see _oneline)
     if not name:
         return False
     lines = Path(path).read_text(encoding="utf-8").splitlines()
@@ -640,6 +640,9 @@ def add_company(path: str, name: str) -> bool:
 
 
 def format_front_line(code: str, name: str, surface: str, importance: int, urgency=None) -> str:
+    # Every writer of a front line (add / update / company rename) comes through here,
+    # so this is where a name or company carrying a line break is flattened.
+    name, surface = _oneline(name).strip(), _oneline(surface).strip()
     parts = [f"importance:{int(importance)}"]
     if urgency is not None:
         parts.append(f"urgency:{int(urgency)}")
@@ -649,6 +652,7 @@ def format_front_line(code: str, name: str, surface: str, importance: int, urgen
 
 def add_front(path: str, code: str, name: str, surface: str, importance: int) -> bool:
     """Add a project (front) under its company's '### {surface}' group, creating the group if new."""
+    surface = _oneline(surface).strip()    # it also becomes the '### {surface}' heading below
     line = format_front_line(code, name, surface, importance)
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     sub = f"### {surface}"
@@ -711,7 +715,7 @@ def update_front(path: str, code: str, importance=None, urgency=None, name=None)
 def rename_company(path: str, old: str, new: str) -> bool:
     """Rename a company everywhere: its registry entry, its '### {surface}' front group,
     and every front's surface. Returns False on blank input or a no-op rename."""
-    old, new = old.strip(), new.strip()
+    old, new = old.strip(), _oneline(new).strip()   # `new` is written three ways below — keep it one line
     if not old or not new or old == new:
         return False
     lines = Path(path).read_text(encoding="utf-8").splitlines()

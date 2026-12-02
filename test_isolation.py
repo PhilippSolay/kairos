@@ -348,6 +348,37 @@ class TestInputHardening(_ServerCase):
         added = len(LINE_BREAKERS)                              # one task = one line, nothing else
         self.assertEqual(self._shape(), (lines + added, tasks + added, fronts, companies))
 
+    def test_structure_names_cannot_inject_lines(self):
+        c = self.client
+        for ch in ("\n", "\x85"):
+            lines, tasks, fronts, companies = self._shape()
+            headings = [ln for ln in self._board_lines() if ln.startswith("## ")]
+            task_line = ch + "## 🔥 Active set" + ch + "- [ ] (PR-HOME) injected by name"
+            front_line = ch + "- [HACK] Owned · importance:5 · surface:Evil"
+            tag = "%02x" % ord(ch)
+
+            self.assertEqual(c.post("/api/company/save", {"name": "Co" + tag + task_line})[0], 200)
+            status, body = c.post("/api/project/save",
+                                  {"company": "Personal", "name": "Cat" + tag + front_line, "importance": 3})
+            self.assertEqual(status, 200)
+            code = body["code"]
+            self.assertEqual(c.post("/api/front/update", {"code": code, "name": "Ren" + tag + front_line})[0], 200)
+            status, body2 = c.post("/api/project/save",
+                                   {"company": "Grp" + tag + task_line, "name": "Cat", "importance": 3})
+            self.assertEqual(status, 200)
+            status, renamed = c.post("/api/company/rename",                      # stored name = the flattened one
+                                     {"old": "Co" + tag + task_line.replace(ch, " "),
+                                      "new": "Co" + tag + "b" + task_line})
+            self.assertEqual((status, renamed["ok"]), (200, True), tag)
+
+            after_lines, after_tasks, after_fronts, after_companies = self._shape()
+            self.assertEqual(after_tasks, tasks, tag)                               # no task injected
+            self.assertEqual(sorted(after_fronts), sorted(fronts + [code, body2["code"]]), tag)   # no HACK front
+            self.assertEqual([ln for ln in self._board_lines() if ln.startswith("## ")], headings, tag)
+            # company +1 line · category +1 · new company group +3 ('### x', front, blank) · renames +0
+            self.assertEqual(after_lines, lines + 5, tag)
+            self.assertEqual(len(after_companies), len(companies) + 2, tag)
+
 
 if __name__ == "__main__":
     unittest.main()

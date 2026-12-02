@@ -532,5 +532,75 @@ class TaskLineCannotBeSplit(unittest.TestCase):
             self.assertEqual(len(_lines(path)), before + 3, hex(ord(ch)))  # new Inbox section: blank + heading + 1 line
 
 
+class StructureNamesCannotBeSplit(unittest.TestCase):
+    """Company / category names reach the board through add_company, add_front,
+    update_front and rename_company. A name carrying a line break must not be able
+    to add a heading, a task or a second front."""
+
+    def _tmp(self, text=COMPANY_BOARD):
+        fh = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+        fh.write(text)
+        fh.close()
+        return fh.name
+
+    def _assert_clean(self, path, label, fronts):
+        text = Path(path).read_text(encoding="utf-8")
+        board = parse_board(text)
+        self.assertEqual([ln for ln in text.splitlines() if ln.startswith("## ")],
+                         ["## 🏢 Companies", "## 🎯 Fronts", "## 🔥 Active set"], label)
+        self.assertEqual(board.sections, {}, label)                       # no task appeared
+        self.assertEqual(sorted(board.fronts), sorted(fronts), label)     # no extra front
+
+    def test_add_company_name(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            add_company(p, "Evil" + ch + "## 🔥 Active set" + ch + INJECTED_TASK)
+            self.assertEqual(len(_lines(p)), before + 1, hex(ord(ch)))
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ"])
+
+    def test_add_front_name(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            add_front(p, "AT-NEW", "New" + ch + "- [AT-HACK] Hack · importance:5 · surface:Atmosa", "Atmosa", 3)
+            self.assertEqual(len(_lines(p)), before + 1, hex(ord(ch)))
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ", "AT-NEW"])
+
+    def test_add_front_company(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            add_front(p, "ZZ-NEW", "New", "NewCo" + ch + "## 🔥 Active set" + ch + INJECTED_TASK, 3)
+            self.assertEqual(len(_lines(p)), before + 3, hex(ord(ch)))    # '### group' + front + blank
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ", "ZZ-NEW"])
+
+    def test_update_front_name(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            update_front(p, "AT-BIZ", name="Biz" + ch + "- [AT-HACK] Hack · importance:5 · surface:Atmosa")
+            self.assertEqual(len(_lines(p)), before, hex(ord(ch)))
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ"])
+
+    def test_rename_company_new_name(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            rename_company(p, "Atmosa", "Renamed" + ch + "## 🔥 Active set" + ch + INJECTED_TASK)
+            self.assertEqual(len(_lines(p)), before, hex(ord(ch)))
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ"])
+
+    def test_clean_names_are_written_unchanged(self):
+        p = self._tmp()
+        add_company(p, "Studio Solay")
+        add_front(p, "SS-GHO", "Ghost App", "Studio Solay", 3)
+        update_front(p, "AT-BIZ", name="Business Ops")
+        text = Path(p).read_text(encoding="utf-8")
+        self.assertIn("- Studio Solay\n", text)
+        self.assertIn("### Studio Solay\n- [SS-GHO] Ghost App · importance:3 · surface:Studio Solay\n", text)
+        self.assertIn("- [AT-BIZ] Business Ops · importance:5 · surface:Atmosa\n", text)
+
+
 if __name__ == "__main__":
     unittest.main()
