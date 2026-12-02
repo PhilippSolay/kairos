@@ -952,6 +952,47 @@ function qeOnKeydown(e) {
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); qeExitAsTitle(); }
 }
 
+// --- "/" quick fill: reuse the last Company › Category › Project -------------
+// Type "/" as the first character of a task name to copy the Company, Category
+// and Project of the task you last saved — for entering a run of tasks under the
+// same front. Remembered per browser; checked against the live taxonomy so a
+// since-deleted company or category is never resurrected.
+const LAST_TAX_KEY = "kiros.lastTax";
+let lastTax = null;
+try { lastTax = JSON.parse(localStorage.getItem(LAST_TAX_KEY) || "null"); } catch (e) { lastTax = null; }
+
+function rememberTax(company, front, group) {
+  if (!company) return;
+  lastTax = { company, front: front || "", group: group || "" };
+  try { localStorage.setItem(LAST_TAX_KEY, JSON.stringify(lastTax)); } catch (e) { /* storage blocked — keep in memory */ }
+}
+
+// The remembered taxonomy, trimmed to what still exists. null = nothing usable.
+function resolveLastTax() {
+  if (!lastTax || !mg.companies.includes(lastTax.company)) return null;
+  const front = frontsForCompany(lastTax.company).find((f) => f.code === lastTax.front);
+  return { company: lastTax.company, front: front ? front.code : "", frontName: front ? front.name : "", group: lastTax.group || "" };
+}
+
+// From the title's input event. Returns true when it consumed a leading "/".
+function slashOnInput() {
+  const input = qeInput();
+  if (!input.value.startsWith("/")) return false;
+  const t = resolveLastTax();
+  if (!t) {
+    if (input.value === "/") toast("Nothing to reuse yet — save a task with a Company first.");
+    return false;   // keep the "/" as plain title text
+  }
+  const f = $("#editor-panel").elements;
+  f.company.value = t.company;
+  populateFronts(t.company, t.front);
+  f.group.value = t.group;
+  input.value = input.value.slice(1);
+  toast("↺ " + [t.company, t.frontName, t.group].filter(Boolean).join(" › "));
+  scheduleSave(false, 700);
+  return true;
+}
+
 function openEditor(t, rawText, lane) {
   const f = $("#editor-panel").elements;
   const company = t ? (t.company || "") : "";    // new task → no preselection (shows "Select")
@@ -1024,6 +1065,7 @@ function autoSave(moved) {
   const f = $("#editor-panel").elements;
   const fields = collectFields();
   if (!fields.title.trim()) { $("#ed-saved").textContent = "needs a name"; return Promise.resolve(); }
+  rememberTax(f.company.value, fields.front, fields.group);   // source for the "/" quick fill
   $("#ed-saved").textContent = "saving…";
   lastSave = api("/api/task/save", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -2160,7 +2202,7 @@ $("#ed-company").onchange = (e) => { populateFronts(e.target.value); scheduleSav
 $("#ed-front").onchange = () => scheduleSave(false, 250);
 {
   const ef = $("#editor-panel").elements;
-  ef.title.oninput = () => { if (qeOnInput()) return; scheduleSave(false, 700); };
+  ef.title.oninput = () => { if (qeOnInput() || slashOnInput()) return; scheduleSave(false, 700); };
   ef.title.onkeydown = qeOnKeydown;
   ef.title.onblur = () => { if (qe.active) setTimeout(() => { if (qe.active) qeExitAsTitle(); }, 150); };
   ef.group.oninput = () => scheduleSave(false, 700);
