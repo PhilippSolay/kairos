@@ -598,6 +598,9 @@ def tasks_payload(board, today: date, descs: dict) -> dict:
 
 # --- iCalendar feed -----------------------------------------------------------
 def _ics_escape(text: str) -> str:
+    # CRLF and a lone CR are line breaks too. Left raw, a CR ends the content line for
+    # lenient calendar clients, so a note could add properties or a whole event.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     return (text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n"))
 
 

@@ -313,6 +313,9 @@ class TestCompanyColors(unittest.TestCase):
 
 
 # --- Input hardening (crafted API calls; the UI never sends these) -------------
+import datetime  # noqa: E402
+import re  # noqa: E402
+
 from test_kiros import LINE_BREAKERS  # noqa: E402  every char str.splitlines() breaks on
 
 
@@ -406,6 +409,45 @@ class TestInputHardening(_ServerCase):
             # company +1 line · category +1 · new company group +3 ('### x', front, blank) · renames +0
             self.assertEqual(after_lines, lines + 5, tag)
             self.assertEqual(len(after_companies), len(companies) + 2, tag)
+
+
+class TestCalendarFeed(unittest.TestCase):
+    """The ICS feed is built from board text and free-form notes. Neither may break
+    out of its content line. (No server; ics_for is pure.)"""
+
+    TODAY = datetime.date(2026, 6, 6)
+    BOARD = ("## 🎯 Fronts\n- [PR-HOME] Home · importance:2 · surface:Personal\n\n"
+             "## 🔥 Active set\n%s\n")
+
+    def setUp(self):
+        import kiros
+        import kiros_web
+        self.kiros, self.kw = kiros, kiros_web
+
+    def _feed(self, task_lines: str, descs=None) -> str:
+        board = self.kiros.parse_board(self.BOARD % task_lines)
+        return self.kw.ics_for(board, self.TODAY, descs or {}, [])
+
+    @staticmethod
+    def _content_lines(feed: str) -> list:
+        """Lines as a LENIENT calendar client sees them: CRLF, lone CR or lone LF all end one."""
+        return re.split(r"\r\n|\r|\n", feed)
+
+    def test_escape_maps_every_newline_style_to_the_escaped_newline(self):
+        self.assertEqual(self.kw._ics_escape("a\r\nb\rc\nd"), "a\\nb\\nc\\nd")
+        self.assertEqual(self.kw._ics_escape("semi;comma,back\\slash"), "semi\\;comma\\,back\\\\slash")
+
+    def test_carriage_return_in_a_note_cannot_forge_an_event(self):
+        task = "- [ ] (PR-HOME) Pay rent · est:30m · due:2026-06-10 · url:kiros:local:rent"
+        honest = self._content_lines(self._feed(task, {"kiros:local:rent": "real note"}))
+        note = "real note\rEND:VEVENT\rBEGIN:VEVENT\rSUMMARY:forged\r\nmore"
+        feed = self._feed(task, {"kiros:local:rent": note})
+        self.assertIsNone(re.search(r"\r(?!\n)", feed))                      # no bare CR anywhere
+        lines = self._content_lines(feed)
+        self.assertGreater(honest.count("BEGIN:VEVENT"), 0)
+        self.assertEqual(lines.count("BEGIN:VEVENT"), honest.count("BEGIN:VEVENT"))   # same events as an honest note
+        self.assertEqual(lines.count("END:VEVENT"), honest.count("END:VEVENT"))
+        self.assertFalse(any(ln.startswith("SUMMARY:forged") for ln in lines))
 
 
 if __name__ == "__main__":
