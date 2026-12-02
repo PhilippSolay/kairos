@@ -911,11 +911,17 @@ class Handler(BaseHTTPRequestHandler):
         return auth.user_for_api_token(STORE, self._bearer_token())
 
     def _client_ip(self) -> str:
-        # Behind Traefik the socket peer is the proxy; trust its X-Forwarded-For
-        # so the rate limiter keys on the real client (paired with email keys below).
-        xff = self.headers.get("X-Forwarded-For", "")
-        if xff:
-            return xff.split(",")[0].strip()
+        # The rate-limiter key (paired with email keys below). Behind Traefik the socket
+        # peer is the proxy, so the address comes from X-Forwarded-For — but only from
+        # the LAST entry: that is the one the nearest proxy wrote (its own TCP peer).
+        # Anything before it was sent by the client, who could otherwise pick a fresh
+        # key per request. ASSUMES the app is reachable only through that proxy (true
+        # in the compose deploy: no published port). Traefik currently drops
+        # client-sent entries, leaving exactly one — so first == last today.
+        hops = [h.strip() for h in ",".join(self.headers.get_all("X-Forwarded-For") or []).split(",")]
+        hops = [h for h in hops if h]
+        if hops:
+            return hops[-1]
         return self.client_address[0] if self.client_address else "?"
 
     def _board(self, uid: str):

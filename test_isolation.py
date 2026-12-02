@@ -314,6 +314,7 @@ class TestCompanyColors(unittest.TestCase):
 
 # --- Input hardening (crafted API calls; the UI never sends these) -------------
 import datetime  # noqa: E402
+import email.message  # noqa: E402
 import re  # noqa: E402
 
 from test_kiros import LINE_BREAKERS  # noqa: E402  every char str.splitlines() breaks on
@@ -511,6 +512,38 @@ class TestBoardSizeCap(_ServerCase):
         board.write_text(normal, encoding="utf-8")                 # under the cap again
         status, body = c.post("/api/task/save", new_task)
         self.assertEqual((status, body["ok"]), (200, True))
+
+
+class TestClientAddress(unittest.TestCase):
+    """What the login / signup rate limiters key on. Only the entry the nearest proxy
+    wrote is trustworthy, and a proxy always writes LAST — anything before it came
+    from the client, who must not be able to choose its own limiter key."""
+
+    def setUp(self):
+        import kiros_web
+        self.kw = kiros_web
+
+    def _ip(self, *xff_headers, peer=("10.0.0.9", 5555)):
+        handler = self.kw.Handler.__new__(self.kw.Handler)      # no socket: only what _client_ip reads
+        handler.headers = email.message.Message()
+        for value in xff_headers:
+            handler.headers["X-Forwarded-For"] = value
+        handler.client_address = peer
+        return handler._client_ip()
+
+    def test_single_entry_is_used_as_is(self):
+        self.assertEqual(self._ip("203.0.113.7"), "203.0.113.7")
+
+    def test_entries_the_client_put_in_front_are_ignored(self):
+        self.assertEqual(self._ip("198.51.100.1, 203.0.113.7"), "203.0.113.7")
+        self.assertEqual(self._ip("made-up,198.51.100.1 ,  203.0.113.7 "), "203.0.113.7")
+
+    def test_a_second_header_line_from_the_client_is_ignored_too(self):
+        self.assertEqual(self._ip("198.51.100.1", "203.0.113.7"), "203.0.113.7")
+
+    def test_no_usable_header_falls_back_to_the_socket_peer(self):
+        self.assertEqual(self._ip(), "10.0.0.9")
+        self.assertEqual(self._ip(" , "), "10.0.0.9")
 
 
 class TestCalendarFeed(unittest.TestCase):
