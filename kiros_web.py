@@ -70,6 +70,20 @@ TODAY_DEFAULT_N = 3
 TODAY_SCREEN_N = 5
 SESSION_MAX_AGE = 60 * 60 * 24 * 30
 MAX_BODY = 1 << 20                                # reject request bodies larger than 1 MiB
+# Field caps for interactive writes — the sizes the ingest path already enforces. Every
+# one of these fields lands in the board, and the board is copied on each write (50
+# snapshots), so without a cap a single request could add ~1 MiB fifty times over.
+MAX_TASK_TITLE = 500                              # chars: task name, capture text
+MAX_NAME = 120                                    # chars: company, category, project, delegate
+MAX_TASK_URL = 2000                               # chars: a task's source link
+# The fields are capped, but tasks can still be added without end — so the board itself
+# has a ceiling too (roughly 14,000 task lines). Past it, the routes that add or lengthen
+# lines answer 413; completing, reordering and deleting stay open, so a full board can
+# always be worked back down.
+MAX_BOARD_BYTES = 2 << 20
+BOARD_FULL_ERROR = "Your board is full. Delete some tasks (Done is a good place to start) to add more."
+BOARD_GROWING_ROUTES = frozenset({"/api/capture", "/api/task/save", "/api/company/save",
+                                  "/api/company/rename", "/api/project/save", "/api/front/update"})
 
 # --- SolWhisper ingest (POST /api/ingest/tasks) limits ------------------------
 MAX_INGEST_TASKS = 50                             # tasks per ingest call
@@ -224,6 +238,28 @@ PUBLIC_ASSET_EXT = {".css", ".js", ".png", ".svg", ".ico", ".webmanifest", ".wof
 PUBLIC_PAGES = {"/login": "login.html", "/signup": "signup.html",
                 "/forgot": "forgot.html", "/reset": "reset.html"}
 
+# Content-Security-Policy, sent with every HTML page (see _serve_web_html). It fits the
+# app AS IT IS, so inline script and style have to stay allowed: index.html and
+# admin.html carry inline <script>/<style>, app.js renders two inline event handlers
+# (onerror / onclick) and a few style="" attributes, and Cloudflare, in front of
+# production, injects an inline bot-check script into the HTML it serves. What the
+# policy still enforces: scripts, styles, fonts, images and fetches only from this
+# origin (plus Google Fonts), no plugins, no <base> or form-action hijack, no framing.
+# The service worker and the manifest fall back to script-src / default-src ('self').
+# Dropping 'unsafe-inline' from script-src means moving those inline pieces out first.
+CSP = "; ".join((
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+))
+
 STORE = Store(DB_PATH)
 RATE = auth.RateLimiter()
 
@@ -264,6 +300,14 @@ def ensure_user_data(uid: str) -> Path:
         if not descs.exists():
             descs.write_text(json.dumps(STARTER_DESCRIPTIONS, indent=2, ensure_ascii=False), encoding="utf-8")
     return board
+
+
+def board_is_full(uid: str) -> bool:
+    """True once this user's board has reached MAX_BOARD_BYTES (no board yet = not full)."""
+    try:
+        return board_file(uid).stat().st_size >= MAX_BOARD_BYTES
+    except OSError:
+        return False
 
 
 _BOARD_LOCKS: dict = defaultdict(threading.Lock)   # one lock per uid; serializes that user's writes
@@ -342,6 +386,15 @@ def normalize_est(v) -> str:
 
 def effort_of(est) -> float:
     return kiros.EST_EFFORT[normalize_est(est)]
+
+
+def too_long(checks):
+    """The first over-long field among (label, value, limit) checks, as a message fit
+    to show the user — or None when every value is within its limit."""
+    for label, value, limit in checks:
+        if len(value) > limit:
+            return "%s is too long (max %d characters)." % (label, limit)
+    return None
 
 
 # --- Ingest payload normalization (never trust the payload) -------------------
@@ -769,7 +822,17 @@ def tasks_payload(board, today: date, descs: dict) -> dict:
 
 
 # --- iCalendar feed -----------------------------------------------------------
+# A due date further than this from today is a slip of the keyboard, not a plan. The
+# feed leaves that task out instead of failing on it (due:9999-12-31 overflowed at
+# `day + 1`), so one odd date can never cost a user their whole calendar — whichever
+# way the date reached the board (editor, ingest, or a hand-edited file).
+ICS_HORIZON_DAYS = 365 * 100
+
+
 def _ics_escape(text: str) -> str:
+    # CRLF and a lone CR are line breaks too. Left raw, a CR ends the content line for
+    # lenient calendar clients, so a note could add properties or a whole event.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     return (text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n"))
 
 
@@ -823,6 +886,8 @@ def ics_for(board, today, descs: dict, comps: list) -> str:
     for lane in kiros.LANES:
         for t in board.sections.get(lane, []):
             if t.done or t.delegate or not t.due:
+                continue
+            if abs((t.due - today).days) > ICS_HORIZON_DAYS:
                 continue
             key = (t.due.isoformat(), t.title)
             if key not in seen:
@@ -1040,15 +1105,29 @@ class Handler(BaseHTTPRequestHandler):
         return auth.user_for_api_token(STORE, self._bearer_token())
 
     def _client_ip(self) -> str:
-        # Behind Traefik the socket peer is the proxy; trust its X-Forwarded-For
-        # so the rate limiter keys on the real client (paired with email keys below).
-        xff = self.headers.get("X-Forwarded-For", "")
-        if xff:
-            return xff.split(",")[0].strip()
+        # The rate-limiter key (paired with email keys below). Behind Traefik the socket
+        # peer is the proxy, so the address comes from X-Forwarded-For — but only from
+        # the LAST entry: that is the one the nearest proxy wrote (its own TCP peer).
+        # Anything before it was sent by the client, who could otherwise pick a fresh
+        # key per request. ASSUMES the app is reachable only through that proxy (true
+        # in the compose deploy: no published port). Traefik currently drops
+        # client-sent entries, leaving exactly one — so first == last today.
+        hops = [h.strip() for h in ",".join(self.headers.get_all("X-Forwarded-For") or []).split(",")]
+        hops = [h for h in hops if h]
+        if hops:
+            return hops[-1]
         return self.client_address[0] if self.client_address else "?"
 
     def _board(self, uid: str):
         return kiros.parse_board(board_file(uid).read_text(encoding="utf-8"))
+
+    def _rejects_long(self, *checks) -> bool:
+        """Answer 400 with a clear message when a (label, value, limit) field is over
+        its cap. True means the request has been answered — the caller just returns."""
+        problem = too_long(checks)
+        if problem:
+            self._json({"ok": False, "error": problem}, 400)
+        return bool(problem)
 
     # -- GET --
     def do_GET(self) -> None:
@@ -1148,7 +1227,7 @@ class Handler(BaseHTTPRequestHandler):
             if p.exists() and ref in html:
                 v = hashlib.md5(p.read_bytes()).hexdigest()[:8]
                 html = html.replace(ref, "%s?v=%s" % (ref, v))
-        self._send(200, html.encode("utf-8"), "text/html")
+        self._send(200, html.encode("utf-8"), "text/html", extra=[("Content-Security-Policy", CSP)])
 
     def _serve_sw(self) -> None:
         # Inject the deploy's combined shell md5 into web/sw.js so a change to ANY
@@ -1385,10 +1464,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
             return
 
+        if path in BOARD_GROWING_ROUTES and board_is_full(uid):
+            self._json({"ok": False, "error": BOARD_FULL_ERROR}, 413)
+            return
+
         # Board mutations: serialized per-user + snapshotted first (see board_guard).
         with board_guard(uid):
             if path == "/api/capture":
-                self._json({"ok": kiros.add_capture(bp, str(body.get("text", "")))})
+                text = str(body.get("text", ""))
+                if not self._rejects_long(("Capture", text, MAX_TASK_TITLE)):
+                    self._json({"ok": kiros.add_capture(bp, text)})
             elif path == "/api/complete":
                 self._complete(uid, bp, body)
             elif path == "/api/task/save":
@@ -1407,9 +1492,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": kiros.reorder_section(bp, lane, order)})
             elif path == "/api/company/save":
                 name = str(body.get("name", "")).strip()
-                self._json({"ok": bool(name) and kiros.add_company(bp, name)})
+                if not self._rejects_long(("Company name", name, MAX_NAME)):
+                    self._json({"ok": bool(name) and kiros.add_company(bp, name)})
             elif path == "/api/company/rename":
-                self._json({"ok": kiros.rename_company(bp, str(body.get("old", "")), str(body.get("new", "")))})
+                new = str(body.get("new", "")).strip()
+                if not self._rejects_long(("Company name", new, MAX_NAME)):
+                    self._json({"ok": kiros.rename_company(bp, str(body.get("old", "")), new)})
             elif path == "/api/company/delete":
                 self._json({"ok": kiros.remove_company(bp, str(body.get("name", "")))})
             elif path == "/api/examples/clear":
@@ -1503,6 +1591,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "title required"}, 400)
             return
         lane = "delegated" if task.delegate else (body.get("lane") or "active")
+        if lane not in kiros.LANES:          # it names the section to write under — never free text
+            self._json({"ok": False, "error": "unknown lane"}, 400)
+            return
+        if self._rejects_long(("Task name", task.title, MAX_TASK_TITLE), ("Project", task.group, MAX_NAME),
+                              ("Delegate", task.delegate, MAX_NAME), ("Category", task.front, MAX_NAME),
+                              ("Energy", task.energy, MAX_NAME), ("Link", task.url, MAX_TASK_URL)):
+            return
         task = dataclasses.replace(task, done=(lane == "done"))
         # The description sidecar is keyed by URL (built for imported tasks). A manually
         # created task has no URL, so its notes would be dropped. Give a URL-less task that
@@ -1539,6 +1634,8 @@ class Handler(BaseHTTPRequestHandler):
         if not name or not company:
             self._json({"ok": False, "error": "name and company required"}, 400)
             return
+        if self._rejects_long(("Category name", name, MAX_NAME), ("Company name", company, MAX_NAME)):
+            return
         board = self._board(uid)
         try:
             imp = int(body.get("importance", 3))
@@ -1550,10 +1647,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _front_update(self, bp: str, body: dict) -> None:
         imp, urg, nm = body.get("importance"), body.get("urgency"), body.get("name")
+        name = str(nm).strip() if nm else None
+        if self._rejects_long(("Category name", name or "", MAX_NAME)):
+            return
         ok = kiros.update_front(bp, str(body.get("code", "")),
                                 importance=int(imp) if imp is not None else None,
                                 urgency=int(urg) if urg is not None else None,
-                                name=str(nm).strip() if nm else None)
+                                name=name)
         self._json({"ok": ok})
 
     # -- Ingest (bearer auth; never mutates taxonomy; idempotent by url) --
@@ -1587,6 +1687,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not RATE.allow("ingest:" + auth.token_hash(raw_token)):
             self._json({"error": "rate limited"}, 429)
+            return
+        if board_is_full(user["id"]):
+            self._json({"error": BOARD_FULL_ERROR}, 413)
             return
         if not isinstance(body, dict):
             self._json({"error": "malformed body"}, 400)

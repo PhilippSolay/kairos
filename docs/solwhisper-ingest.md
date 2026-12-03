@@ -85,8 +85,9 @@ Response `200`:
   ]
 }
 ```
-Errors: `401` bad/absent token · `413` body > 1 MiB or > `MAX_INGEST_TASKS` · `429`
-rate-limited · `400` malformed / no `tasks` / no `meeting_id`.
+Errors: `401` bad/absent token · `413` body > 1 MiB or > `MAX_INGEST_TASKS`, or the
+board has reached `MAX_BOARD_BYTES` (2 MiB — nothing is filed until tasks are deleted) ·
+`429` rate-limited · `400` malformed / no `tasks` / no `meeting_id`.
 
 ### `GET /api/ingest/fronts`  (Bearer)
 

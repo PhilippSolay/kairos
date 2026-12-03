@@ -458,11 +458,14 @@ def cmd_review(board: Board, args, today: date) -> None:
     print("\n  For each: do / delegate / defer / DELETE. Be ruthless. Then set the active 3.\n")
 
 
-_ONELINE = re.compile(r"[\r\n\t]+")
+# Tab, plus EVERY character str.splitlines() breaks on — the board is read back with
+# splitlines(), so \v \f \x1c-\x1e \x85 U+2028 U+2029 end a line just like \n does.
+_ONELINE = re.compile(r"[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+")
 
 
 def _oneline(s: str) -> str:
-    """Collapse newlines/tabs/CR to a single space. The board is one task per line;
+    """Collapse newlines/tabs/CR — and every other character that ends a line — to
+    a single space. The board is one task per line;
     an embedded newline would split a task into a corrupt fragment (losing its meta)
     and orphan the tail. This is the write-boundary guard against that — the UI's
     single-line <input> already strips newlines, but a crafted/buggy API call must
@@ -507,7 +510,7 @@ def format_task_line(task: Task) -> str:
     if task.due:
         meta.append(f"due:{task.due.isoformat()}")
     if task.energy:
-        meta.append(f"energy:{task.energy}")
+        meta.append(f"energy:{_oneline(task.energy).replace('·', '-').strip()}")
     if task.group:
         meta.append(f"group:{_oneline(task.group).replace('·', '-').strip()}")
     if task.delegate:
@@ -633,7 +636,7 @@ def reorder_section(path: str, bucket_keyword: str, ordered_raws: list[str]) -> 
 
 def add_company(path: str, name: str) -> bool:
     """Add a company/context to the registry section. Returns False if blank or duplicate."""
-    name = name.strip()
+    name = _oneline(name).strip()          # one registry entry = one line (see _oneline)
     if not name:
         return False
     lines = Path(path).read_text(encoding="utf-8").splitlines()
@@ -664,6 +667,9 @@ def add_company(path: str, name: str) -> bool:
 
 
 def format_front_line(code: str, name: str, surface: str, importance: int, urgency=None) -> str:
+    # Every writer of a front line (add / update / company rename) comes through here,
+    # so this is where a name or company carrying a line break is flattened.
+    name, surface = _oneline(name).strip(), _oneline(surface).strip()
     parts = [f"importance:{int(importance)}"]
     if urgency is not None:
         parts.append(f"urgency:{int(urgency)}")
@@ -673,6 +679,7 @@ def format_front_line(code: str, name: str, surface: str, importance: int, urgen
 
 def add_front(path: str, code: str, name: str, surface: str, importance: int) -> bool:
     """Add a project (front) under its company's '### {surface}' group, creating the group if new."""
+    surface = _oneline(surface).strip()    # it also becomes the '### {surface}' heading below
     line = format_front_line(code, name, surface, importance)
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     sub = f"### {surface}"
@@ -735,7 +742,7 @@ def update_front(path: str, code: str, importance=None, urgency=None, name=None)
 def rename_company(path: str, old: str, new: str) -> bool:
     """Rename a company everywhere: its registry entry, its '### {surface}' front group,
     and every front's surface. Returns False on blank input or a no-op rename."""
-    old, new = old.strip(), new.strip()
+    old, new = old.strip(), _oneline(new).strip()   # `new` is written three ways below — keep it one line
     if not old or not new or old == new:
         return False
     lines = Path(path).read_text(encoding="utf-8").splitlines()

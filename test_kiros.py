@@ -540,5 +540,143 @@ class Structure(unittest.TestCase):
         self.assertGreater(with_front.value, no_front.value)
 
 
+# --- Write-boundary hardening: user text must never split a board line ---------
+# The parser reads the board with str.splitlines(), so "a line break" means every
+# character THAT splits on — not just \n. Computed rather than listed, so a Python
+# that grows a new boundary fails here instead of quietly reopening the hole.
+LINE_BREAKERS = [chr(cp) for cp in range(0x110000) if len(("a" + chr(cp) + "b").splitlines()) > 1]
+INJECTED_TASK = "- [ ] (AT-BIZ) injected · est:1h"
+
+
+def _lines(path) -> list:
+    return Path(path).read_text(encoding="utf-8").splitlines()
+
+
+class OneLine(unittest.TestCase):
+    def test_known_separators_are_all_line_breakers(self):
+        # The ones the review named: \v \f \x1c-\x1e \x85 U+2028 U+2029 (plus \n, \r).
+        named = {"\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"}
+        self.assertEqual(named - set(LINE_BREAKERS), set())
+
+    def test_oneline_neutralises_every_line_breaker(self):
+        for ch in LINE_BREAKERS:
+            self.assertEqual(len(kiros._oneline("a" + ch + "b").splitlines()), 1, hex(ord(ch)))
+
+    def test_existing_collapse_behaviour_is_unchanged(self):
+        self.assertEqual(kiros._oneline("a\r\n\tb"), "a b")      # a run still becomes ONE space
+        self.assertEqual(kiros._oneline("plain text"), "plain text")
+        self.assertEqual(kiros._oneline(None), "")
+
+
+class TaskLineCannotBeSplit(unittest.TestCase):
+    def _tmp(self):
+        fh = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+        fh.write("# KIROS\n\n## 🔥 Active set\n\n## 🏁 Done\n")
+        fh.close()
+        return fh.name
+
+    def _assert_one_line_one_task(self, new_task, label):
+        path = self._tmp()
+        before = len(_lines(path))
+        add_task_line(path, "active", format_task_line(new_task))
+        self.assertEqual(len(_lines(path)), before + 1, label)            # one write = one line
+        board = parse_board(Path(path).read_text(encoding="utf-8"))
+        self.assertEqual(len(board.sections.get("active", [])), 1, label)
+        self.assertEqual(board.sections.get("done", []), [], label)
+
+    def test_no_text_field_can_inject_a_second_line(self):
+        for ch in LINE_BREAKERS:
+            payload = "x" + ch + INJECTED_TASK + ch + "## 🏁 Done" + ch + "- [x] also injected"
+            for fieldname in ("title", "front", "group", "delegate", "url"):
+                self._assert_one_line_one_task(Task(**{"title": "real", fieldname: payload}),
+                                               "%s via %s" % (fieldname, hex(ord(ch))))
+
+    def test_energy_cannot_inject_a_second_line(self):
+        # energy never went through _oneline at all — even a plain \n got through.
+        for ch in LINE_BREAKERS:
+            payload = "low" + ch + INJECTED_TASK + ch + "## 🏁 Done" + ch + "- [x] also injected"
+            self._assert_one_line_one_task(Task(title="real", energy=payload), "energy via %s" % hex(ord(ch)))
+
+    def test_plain_energy_round_trips_unchanged(self):
+        self.assertEqual(format_task_line(Task(title="t", energy="high")), "- [ ] t · est:1h · energy:high")
+
+    def test_capture_stays_on_one_line(self):
+        for ch in LINE_BREAKERS:
+            path = self._tmp()
+            before = len(_lines(path))
+            self.assertTrue(add_capture(path, "thought" + ch + INJECTED_TASK))
+            self.assertEqual(len(_lines(path)), before + 3, hex(ord(ch)))  # new Inbox section: blank + heading + 1 line
+
+
+class StructureNamesCannotBeSplit(unittest.TestCase):
+    """Company / category names reach the board through add_company, add_front,
+    update_front and rename_company. A name carrying a line break must not be able
+    to add a heading, a task or a second front."""
+
+    def _tmp(self, text=COMPANY_BOARD):
+        fh = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+        fh.write(text)
+        fh.close()
+        return fh.name
+
+    def _assert_clean(self, path, label, fronts):
+        text = Path(path).read_text(encoding="utf-8")
+        board = parse_board(text)
+        self.assertEqual([ln for ln in text.splitlines() if ln.startswith("## ")],
+                         ["## 🏢 Companies", "## 🎯 Fronts", "## 🔥 Active set"], label)
+        self.assertEqual(board.sections, {}, label)                       # no task appeared
+        self.assertEqual(sorted(board.fronts), sorted(fronts), label)     # no extra front
+
+    def test_add_company_name(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            add_company(p, "Evil" + ch + "## 🔥 Active set" + ch + INJECTED_TASK)
+            self.assertEqual(len(_lines(p)), before + 1, hex(ord(ch)))
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ"])
+
+    def test_add_front_name(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            add_front(p, "AT-NEW", "New" + ch + "- [AT-HACK] Hack · importance:5 · surface:Atmosa", "Atmosa", 3)
+            self.assertEqual(len(_lines(p)), before + 1, hex(ord(ch)))
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ", "AT-NEW"])
+
+    def test_add_front_company(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            add_front(p, "ZZ-NEW", "New", "NewCo" + ch + "## 🔥 Active set" + ch + INJECTED_TASK, 3)
+            self.assertEqual(len(_lines(p)), before + 3, hex(ord(ch)))    # '### group' + front + blank
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ", "ZZ-NEW"])
+
+    def test_update_front_name(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            update_front(p, "AT-BIZ", name="Biz" + ch + "- [AT-HACK] Hack · importance:5 · surface:Atmosa")
+            self.assertEqual(len(_lines(p)), before, hex(ord(ch)))
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ"])
+
+    def test_rename_company_new_name(self):
+        for ch in LINE_BREAKERS:
+            p = self._tmp()
+            before = len(_lines(p))
+            rename_company(p, "Atmosa", "Renamed" + ch + "## 🔥 Active set" + ch + INJECTED_TASK)
+            self.assertEqual(len(_lines(p)), before, hex(ord(ch)))
+            self._assert_clean(p, hex(ord(ch)), ["AT-BIZ"])
+
+    def test_clean_names_are_written_unchanged(self):
+        p = self._tmp()
+        add_company(p, "Studio Solay")
+        add_front(p, "SS-GHO", "Ghost App", "Studio Solay", 3)
+        update_front(p, "AT-BIZ", name="Business Ops")
+        text = Path(p).read_text(encoding="utf-8")
+        self.assertIn("- Studio Solay\n", text)
+        self.assertIn("### Studio Solay\n- [SS-GHO] Ghost App · importance:3 · surface:Studio Solay\n", text)
+        self.assertIn("- [AT-BIZ] Business Ops · importance:5 · surface:Atmosa\n", text)
+
+
 if __name__ == "__main__":
     unittest.main()

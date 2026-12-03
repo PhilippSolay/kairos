@@ -312,5 +312,412 @@ class TestCompanyColors(unittest.TestCase):
         self.assertEqual(kw.load_prefs(uid)["companyColorStyle"], "outline")
 
 
+# --- Input hardening (crafted API calls; the UI never sends these) -------------
+import datetime  # noqa: E402
+import email.message  # noqa: E402
+import re  # noqa: E402
+
+from test_kiros import LINE_BREAKERS  # noqa: E402  every char str.splitlines() breaks on
+
+
+class TestInputHardening(_ServerCase):
+    """One signed-up user. Each test measures the board before and after, so the
+    tests don't depend on each other's leftovers."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.client = Client(cls.base)
+        cls.client.post("/api/auth/signup",
+                        {"email": "hard@x.co", "name": "H", "password": "password1"}, with_csrf=False)
+
+    def _board_lines(self) -> list:
+        board = next(Path(self.tmp).glob("users/*/KIROS.md"))
+        return board.read_text(encoding="utf-8").splitlines()
+
+    def _shape(self) -> tuple:
+        """(board line count, task count, front codes, companies) — what an injection would change."""
+        data = self.client.get("/api/tasks")[1]
+        return (len(self._board_lines()), len(data["tasks"]),
+                [f["code"] for f in data["fronts"]], data["companies"])
+
+    def test_task_save_line_breakers_cannot_inject_lines(self):
+        lines, tasks, fronts, companies = self._shape()
+        for n, ch in enumerate(LINE_BREAKERS):
+            status, _ = self.client.post("/api/task/save", {"lane": "active", "fields": {
+                "title": "sep %d" % n + ch + "- [ ] (PR-HOME) injected by title",
+                "group": "g" + ch + "## 🎯 Fronts" + ch + "- [HACK] Owned · importance:5 · surface:Evil",
+                "front": "PR-HOME", "est": "1h"}})
+            self.assertEqual(status, 200, hex(ord(ch)))
+        added = len(LINE_BREAKERS)                              # one task = one line, nothing else
+        self.assertEqual(self._shape(), (lines + added, tasks + added, fronts, companies))
+
+    def test_task_save_energy_cannot_inject_lines(self):
+        lines, tasks, fronts, companies = self._shape()
+        status, _ = self.client.post("/api/task/save", {"lane": "active", "fields": {
+            "title": "energy probe", "front": "PR-HOME",
+            "energy": "low\n## 🎯 Fronts\n- [HACK] Owned · importance:5 · surface:Evil"}})
+        self.assertEqual(status, 200)
+        self.assertEqual(self._shape(), (lines + 1, tasks + 1, fronts, companies))
+
+    def test_task_save_rejects_unknown_lane(self):
+        # `lane` picks the section to write under; anything else used to become a new
+        # '## Heading' (or land the task in Companies / Fronts by substring match).
+        shape = self._shape()
+        for lane in ("nope", "compan", "front",
+                     "x\n## 🎯 Fronts\n- [HACK] Owned · importance:5 · surface:Evil", ["active"], 7):
+            status, body = self.client.post("/api/task/save", {
+                "lane": lane, "fields": {"title": "lane probe", "front": "PR-HOME"}})
+            self.assertEqual(status, 400, repr(lane))
+            self.assertIn("lane", body["error"])
+        self.assertEqual(self._shape(), shape)                  # nothing was written
+
+    def test_task_save_still_accepts_every_real_lane(self):
+        lines, tasks, fronts, companies = self._shape()
+        for lane in ("inbox", "active", "today", "parking", "done", None):   # None → default lane
+            status, body = self.client.post("/api/task/save", {
+                "lane": lane, "fields": {"title": "lane ok %s" % lane, "front": "PR-HOME"}})
+            self.assertEqual((status, body["ok"]), (200, True), repr(lane))
+        self.assertEqual(self._shape(), (lines + 6, tasks + 6, fronts, companies))
+
+    def test_absurd_due_date_does_not_take_the_calendar_feed_down(self):
+        c = self.client
+        soon = datetime.date.today() + datetime.timedelta(days=3)
+        for title, due in (("end of time", "9999-12-31"), ("year one", "0001-01-01"),
+                           ("sane deadline", soon.isoformat())):
+            status, _ = c.post("/api/task/save", {"lane": "inbox", "fields": {
+                "title": title, "front": "PR-HOME", "due": due}})
+            self.assertEqual(status, 200, title)
+        token = c.get("/api/me")[1]["icsToken"]
+        status, ctype, raw, _ = c.get_raw("/u/%s/kiros.ics" % token)     # used to drop the connection
+        self.assertEqual(status, 200)
+        feed = raw.decode("utf-8")
+        self.assertIn("BEGIN:VCALENDAR", feed)
+        self.assertIn("DTSTART;VALUE=DATE:%s" % soon.strftime("%Y%m%d"), feed)
+        self.assertNotIn("DATE:9999", feed)
+        self.assertNotIn("DATE:0001", feed)
+
+    def test_overlong_fields_are_rejected_with_a_clear_message(self):
+        name, title, link = "n" * 121, "t" * 501, "https://x.co/" + "u" * 2000
+        ok_task = {"title": "fine", "front": "PR-HOME"}
+        cases = [
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "title": title}}, "Task name"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "group": name}}, "Project"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "delegate": name}}, "Delegate"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "front": name}}, "Category"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "energy": name}}, "Energy"),
+            ("/api/task/save", {"lane": "active", "fields": {**ok_task, "url": link}}, "Link"),
+            ("/api/capture", {"text": title}, "Capture"),
+            ("/api/company/save", {"name": name}, "Company name"),
+            ("/api/company/rename", {"old": "Personal", "new": name}, "Company name"),
+            ("/api/project/save", {"company": "Personal", "name": name}, "Category name"),
+            ("/api/project/save", {"company": name, "name": "Cat"}, "Company name"),
+            ("/api/front/update", {"code": "PR-HOME", "name": name}, "Category name"),
+        ]
+        shape = self._shape()
+        for path, payload, label in cases:
+            status, body = self.client.post(path, payload)
+            self.assertEqual(status, 400, "%s (%s)" % (path, label))
+            self.assertFalse(body["ok"])
+            self.assertIn(label + " is too long (max ", body["error"])
+        self.assertEqual(self._shape(), shape)                  # nothing was written
+
+    def test_fields_exactly_at_the_limit_are_accepted(self):
+        c = self.client
+        lines, tasks, fronts, companies = self._shape()
+        status, body = c.post("/api/task/save", {"lane": "active", "fields": {
+            "title": "t" * 500, "front": "PR-HOME", "group": "g" * 120,
+            "url": "https://x.co/" + "u" * (2000 - len("https://x.co/"))}})
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertEqual(c.post("/api/company/save", {"name": "c" * 120})[1]["ok"], True)
+        status, body = c.post("/api/project/save", {"company": "Personal", "name": "p" * 120})
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertEqual(c.post("/api/front/update", {"code": body["code"], "name": "q" * 120})[1]["ok"], True)
+        after = self._shape()
+        self.assertEqual((after[0], after[1]), (lines + 3, tasks + 1))
+        self.assertEqual(len(after[2]), len(fronts) + 1)
+        self.assertEqual(len(after[3]), len(companies) + 1)
+
+    def test_structure_names_cannot_inject_lines(self):
+        c = self.client
+        for ch in ("\n", "\x85"):
+            lines, tasks, fronts, companies = self._shape()
+            headings = [ln for ln in self._board_lines() if ln.startswith("## ")]
+            task_line = ch + "## 🔥 Active set" + ch + "- [ ] (PR-HOME) injected by name"
+            front_line = ch + "- [HACK] Owned · importance:5 · surface:Evil"
+            tag = "%02x" % ord(ch)
+
+            self.assertEqual(c.post("/api/company/save", {"name": "Co" + tag + task_line})[0], 200)
+            status, body = c.post("/api/project/save",
+                                  {"company": "Personal", "name": "Cat" + tag + front_line, "importance": 3})
+            self.assertEqual(status, 200)
+            code = body["code"]
+            self.assertEqual(c.post("/api/front/update", {"code": code, "name": "Ren" + tag + front_line})[0], 200)
+            status, body2 = c.post("/api/project/save",
+                                   {"company": "Grp" + tag + task_line, "name": "Cat", "importance": 3})
+            self.assertEqual(status, 200)
+            status, renamed = c.post("/api/company/rename",                      # stored name = the flattened one
+                                     {"old": "Co" + tag + task_line.replace(ch, " "),
+                                      "new": "Co" + tag + "b" + task_line})
+            self.assertEqual((status, renamed["ok"]), (200, True), tag)
+
+            after_lines, after_tasks, after_fronts, after_companies = self._shape()
+            self.assertEqual(after_tasks, tasks, tag)                               # no task injected
+            self.assertEqual(sorted(after_fronts), sorted(fronts + [code, body2["code"]]), tag)   # no HACK front
+            self.assertEqual([ln for ln in self._board_lines() if ln.startswith("## ")], headings, tag)
+            # company +1 line · category +1 · new company group +3 ('### x', front, blank) · renames +0
+            self.assertEqual(after_lines, lines + 5, tag)
+            self.assertEqual(len(after_companies), len(companies) + 2, tag)
+
+
+class TestBoardSizeCap(_ServerCase):
+    """A board at its size cap stops growing, but can still be worked back down."""
+
+    def test_full_board_refuses_growth_but_can_be_worked_down(self):
+        import kiros_web
+        c = Client(self.base)
+        c.post("/api/auth/signup", {"email": "big@x.co", "name": "B", "password": "password1"}, with_csrf=False)
+        token = c.post("/api/token/create", {})[1]["token"]
+        raw = c.post("/api/task/save", {"lane": "active", "fields": {
+            "title": "made before the cap", "front": "PR-HOME"}})[1]["raw"]
+
+        board = next(Path(self.tmp).glob("users/*/KIROS.md"))
+        normal = board.read_text(encoding="utf-8")
+        filler = "\n## Filler the parser skips\n" + ("x" * 99 + "\n") * (kiros_web.MAX_BOARD_BYTES // 100 + 1)
+        board.write_text(normal + filler, encoding="utf-8")
+        self.assertGreaterEqual(board.stat().st_size, kiros_web.MAX_BOARD_BYTES)
+
+        new_task = {"lane": "active", "fields": {"title": "one more", "front": "PR-HOME"}}
+        for path, payload in (("/api/task/save", new_task),
+                              ("/api/capture", {"text": "one more thought"}),
+                              ("/api/company/save", {"name": "One More Co"}),
+                              ("/api/project/save", {"company": "Personal", "name": "One more"})):
+            status, body = c.post(path, payload)
+            self.assertEqual(status, 413, path)
+            self.assertIn("board is full", body["error"])
+        req = urllib.request.Request(                              # the bearer ingest path too
+            self.base + "/api/ingest/tasks", method="POST",
+            data=json.dumps({"meeting_id": "full", "tasks": [{"idx": 0, "title": "one more"}]}).encode(),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(refused.exception.code, 413)
+        refused.exception.close()
+        self.assertEqual(board.read_text(encoding="utf-8"), normal + filler)   # nothing was added
+
+        # Finishing and deleting stay open, so the user can always get back under the cap.
+        self.assertTrue(c.post("/api/complete", {"raw": raw, "done": True})[1]["ok"])
+        self.assertTrue(c.post("/api/task/delete", {"raw": raw.replace("[ ]", "[x]", 1)})[1]["ok"])
+
+        board.write_text(normal, encoding="utf-8")                 # under the cap again
+        status, body = c.post("/api/task/save", new_task)
+        self.assertEqual((status, body["ok"]), (200, True))
+
+
+class TestStarterBoardRoundTrip(unittest.TestCase):
+    """The hardening only changes what gets WRITTEN for hostile input. A board that
+    already exists must read, and be re-written, exactly as before — checked on the
+    board every new user starts with. (Passes on the pre-hardening code too.)"""
+
+    def setUp(self):
+        import kiros
+        import kiros_web
+        self.kiros, self.board_text = kiros, kiros_web.STARTER_BOARD
+
+    def test_parsed_shape_is_unchanged(self):
+        board = self.kiros.parse_board(self.board_text)
+        self.assertEqual(board.companies, ["Acme Studio", "Northwind", "Personal"])
+        self.assertEqual(list(board.fronts), ["AS-DES", "AS-SALE", "NW-APP", "NW-MKT", "PR-HLTH", "PR-HOME"])
+        self.assertEqual({lane: len(tasks) for lane, tasks in board.sections.items()},
+                         {"active": 3, "today": 2, "inbox": 1, "parking": 1})
+        self.assertEqual(board.inbox_raw, [])
+        self.assertEqual((board.weights["stale_cap"], board.weights["day_capacity"]), (0.6, 6.0))
+
+    def test_every_task_and_category_line_reformats_to_itself(self):
+        k, tasks, fronts = self.kiros, 0, 0
+        for line in self.board_text.splitlines():
+            task, front = k.parse_task(line), k.parse_front(line)
+            if task:
+                tasks += 1
+                self.assertEqual(k.format_task_line(task), line)
+            if front:
+                fronts += 1
+                self.assertEqual(k.format_front_line(front.code, front.name, front.surface,
+                                                     front.importance, front.urgency), line)
+        self.assertEqual((tasks, fronts), (7, 6))                # the loop really covered the board
+
+    def test_writes_that_net_to_nothing_leave_the_file_byte_identical(self):
+        k = self.kiros
+        fh = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+        fh.write(self.board_text)
+        fh.close()
+        path, original = fh.name, Path(fh.name).read_bytes()
+
+        line = k.format_task_line(k.Task(title="temporary", front="PR-HOME"))
+        self.assertTrue(k.add_task_line(path, "active", line) and k.remove_line(path, line))
+        self.assertTrue(k.add_capture(path, "temporary thought") and k.remove_line(path, "- temporary thought"))
+        self.assertTrue(k.add_company(path, "Temp Co") and k.remove_company(path, "Temp Co"))
+        self.assertTrue(k.add_front(path, "PR-TEMP", "Temp", "Personal", 3) and k.remove_front(path, "PR-TEMP"))
+        self.assertTrue(k.rename_company(path, "Northwind", "Northwind X")
+                        and k.rename_company(path, "Northwind X", "Northwind"))
+        self.assertTrue(k.update_front(path, "AS-DES", importance=3, name="Design"))
+        dentist = "- [ ] (PR-HLTH) Book the dentist · importance:3 · urgency:3 · est:30m"
+        self.assertTrue(k.toggle_task_done(path, dentist, True)
+                        and k.toggle_task_done(path, dentist.replace("[ ]", "[x]"), False))
+        self.assertEqual(Path(path).read_bytes(), original)
+
+
+class TestClientAddress(unittest.TestCase):
+    """What the login / signup rate limiters key on. Only the entry the nearest proxy
+    wrote is trustworthy, and a proxy always writes LAST — anything before it came
+    from the client, who must not be able to choose its own limiter key."""
+
+    def setUp(self):
+        import kiros_web
+        self.kw = kiros_web
+
+    def _ip(self, *xff_headers, peer=("10.0.0.9", 5555)):
+        handler = self.kw.Handler.__new__(self.kw.Handler)      # no socket: only what _client_ip reads
+        handler.headers = email.message.Message()
+        for value in xff_headers:
+            handler.headers["X-Forwarded-For"] = value
+        handler.client_address = peer
+        return handler._client_ip()
+
+    def test_single_entry_is_used_as_is(self):
+        self.assertEqual(self._ip("203.0.113.7"), "203.0.113.7")
+
+    def test_entries_the_client_put_in_front_are_ignored(self):
+        self.assertEqual(self._ip("198.51.100.1, 203.0.113.7"), "203.0.113.7")
+        self.assertEqual(self._ip("made-up,198.51.100.1 ,  203.0.113.7 "), "203.0.113.7")
+
+    def test_a_second_header_line_from_the_client_is_ignored_too(self):
+        self.assertEqual(self._ip("198.51.100.1", "203.0.113.7"), "203.0.113.7")
+
+    def test_no_usable_header_falls_back_to_the_socket_peer(self):
+        self.assertEqual(self._ip(), "10.0.0.9")
+        self.assertEqual(self._ip(" , "), "10.0.0.9")
+
+
+class TestContentSecurityPolicy(_ServerCase):
+    """Every HTML page carries the CSP; the policy must keep allowing what the pages
+    actually load, or the app breaks silently in the browser."""
+
+    HTML_PAGES = ("index.html", "admin.html", "login.html", "signup.html", "forgot.html", "reset.html")
+
+    def _policy(self, headers: dict) -> dict:
+        """{directive: [sources]} from a response's Content-Security-Policy header."""
+        raw = headers.get("Content-Security-Policy", "")
+        return {part.split()[0]: part.split()[1:] for part in raw.split(";") if part.strip()}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.client = Client(cls.base)                                  # first signup = admin, so /admin serves
+        cls.client.post("/api/auth/signup",
+                        {"email": "csp@x.co", "name": "C", "password": "password1"}, with_csrf=False)
+
+    def test_html_pages_carry_the_policy(self):
+        c = self.client
+        public = self._policy(Client(self.base).get_raw("/login")[3])  # signed out
+        app, admin = self._policy(c.get_raw("/")[3]), self._policy(c.get_raw("/admin")[3])
+        self.assertEqual(public, app)
+        self.assertEqual(app, admin)
+        self.assertEqual(app["default-src"], ["'self'"])
+        self.assertEqual(app["object-src"], ["'none'"])
+        self.assertEqual(app["frame-ancestors"], ["'none'"])
+        self.assertEqual(app["base-uri"], ["'self'"])
+        self.assertEqual(app["form-action"], ["'self'"])
+        self.assertEqual(app["connect-src"], ["'self'"])
+        for directive, sources in app.items():                        # never a blanket allow
+            self.assertFalse({"*", "http:", "https:", "'unsafe-eval'"} & set(sources), directive)
+
+    def test_policy_allows_every_origin_the_pages_load_from(self):
+        import kiros_web
+        policy = self._policy({"Content-Security-Policy": kiros_web.CSP})
+        allowed = {s for sources in policy.values() for s in sources}
+        web = HERE / "web"
+        for page in self.HTML_PAGES:
+            html = (web / page).read_text(encoding="utf-8")
+            for origin in re.findall(r"""(?:href|src)=["'](https?://[^/"']+)""", html):
+                self.assertIn(origin, allowed, "%s loads from %s" % (page, origin))
+        # The font stylesheet (googleapis) pulls its font files from gstatic.
+        self.assertIn("https://fonts.googleapis.com", policy["style-src"])
+        self.assertIn("https://fonts.gstatic.com", policy["font-src"])
+
+    def test_json_and_icon_responses_keep_their_own_headers(self):
+        c = self.client
+        self.assertNotIn("Content-Security-Policy", c.get_raw("/api/me")[3])          # documents only
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>'
+        iid = c.post("/api/icon", {"svg": svg})[1]["id"]
+        self.assertIn("sandbox", c.get_raw("/api/icon/" + iid)[3]["Content-Security-Policy"])   # unchanged
+
+
+class TestCalendarFeed(unittest.TestCase):
+    """The ICS feed is built from board text and free-form notes. Neither may break
+    out of its content line. (No server; ics_for is pure.)"""
+
+    TODAY = datetime.date(2026, 6, 6)
+    BOARD = ("## 🎯 Fronts\n- [PR-HOME] Home · importance:2 · surface:Personal\n\n"
+             "## 🔥 Active set\n%s\n")
+
+    def setUp(self):
+        import kiros
+        import kiros_web
+        self.kiros, self.kw = kiros, kiros_web
+
+    def _feed(self, task_lines: str, descs=None) -> str:
+        board = self.kiros.parse_board(self.BOARD % task_lines)
+        return self.kw.ics_for(board, self.TODAY, descs or {}, [])
+
+    @staticmethod
+    def _content_lines(feed: str) -> list:
+        """Lines as a LENIENT calendar client sees them: CRLF, lone CR or lone LF all end one."""
+        return re.split(r"\r\n|\r|\n", feed)
+
+    def test_escape_maps_every_newline_style_to_the_escaped_newline(self):
+        self.assertEqual(self.kw._ics_escape("a\r\nb\rc\nd"), "a\\nb\\nc\\nd")
+        self.assertEqual(self.kw._ics_escape("semi;comma,back\\slash"), "semi\\;comma\\,back\\\\slash")
+
+    def test_carriage_return_in_a_note_cannot_forge_an_event(self):
+        task = "- [ ] (PR-HOME) Pay rent · est:30m · due:2026-06-10 · url:kiros:local:rent"
+        honest = self._content_lines(self._feed(task, {"kiros:local:rent": "real note"}))
+        note = "real note\rEND:VEVENT\rBEGIN:VEVENT\rSUMMARY:forged\r\nmore"
+        feed = self._feed(task, {"kiros:local:rent": note})
+        self.assertIsNone(re.search(r"\r(?!\n)", feed))                      # no bare CR anywhere
+        lines = self._content_lines(feed)
+        self.assertGreater(honest.count("BEGIN:VEVENT"), 0)
+        self.assertEqual(lines.count("BEGIN:VEVENT"), honest.count("BEGIN:VEVENT"))   # same events as an honest note
+        self.assertEqual(lines.count("END:VEVENT"), honest.count("END:VEVENT"))
+        self.assertFalse(any(ln.startswith("SUMMARY:forged") for ln in lines))
+
+    def _event_days(self, task_lines: str) -> set:
+        return {ln.rsplit(":", 1)[1] for ln in self._content_lines(self._feed(task_lines))
+                if ln.startswith("DTSTART")}
+
+    def test_absurd_due_dates_are_left_out_instead_of_breaking_the_feed(self):
+        # due:9999-12-31 used to raise OverflowError (day + 1) and fail the whole feed.
+        days = self._event_days("\n".join([
+            "- [ ] (PR-HOME) End of time · est:30m · due:9999-12-31",
+            "- [ ] (PR-HOME) Year one · est:30m · due:0001-01-01",
+            "- [ ] (PR-HOME) Real deadline · est:30m · due:2026-06-10"]))
+        self.assertEqual(days, {"20260606", "20260610"})        # today's plan + the one real deadline
+
+    def test_due_date_horizon_boundary(self):
+        horizon = datetime.timedelta(days=self.kw.ICS_HORIZON_DAYS)
+        one_day = datetime.timedelta(days=1)
+        task = "- [ ] (PR-HOME) Edge · est:30m · due:%s"
+        for due, shown in ((self.TODAY + horizon, True), (self.TODAY + horizon + one_day, False),
+                           (self.TODAY - horizon, True), (self.TODAY - horizon - one_day, False)):
+            days = self._event_days(task % due.isoformat())
+            self.assertEqual(due.strftime("%Y%m%d") in days, shown, due.isoformat())
+
+    def test_overdue_and_far_but_sane_deadlines_still_appear(self):
+        days = self._event_days("\n".join([
+            "- [ ] (PR-HOME) Long overdue · est:30m · due:2019-01-15",
+            "- [ ] (PR-HOME) Ten years out · est:30m · due:2036-06-06"]))
+        self.assertEqual(days, {"20260606", "20190115", "20360606"})
+
+
 if __name__ == "__main__":
     unittest.main()

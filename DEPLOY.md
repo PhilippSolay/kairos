@@ -109,7 +109,9 @@ curl -s -X POST http://127.0.0.1:8765/api/ingest/tasks \
 **TLS note:** TLS terminates at **Traefik**; requests reach the app as plain `http`, so the
 app does **not** (and must not) enforce HTTPS in-process — HTTPS is the proxy's job. Always
 hand SolWhisper the public `https://kairos.solay.cloud` base URL; the bearer token must only
-ever travel over the TLS leg. The rate limiter keys on `X-Forwarded-For` (set by Traefik).
+ever travel over the TLS leg. The rate limiter keys on the **last** `X-Forwarded-For` entry —
+the one Traefik writes (the address that connected to it). It never trusts entries a client
+sent, so it relies on the app being reachable only through Traefik (no published port).
 
 **Ingest never mutates the taxonomy.** An unmatched company/category does not create a
 company or front — the task lands in the inbox with the project preserved as its `group`,
