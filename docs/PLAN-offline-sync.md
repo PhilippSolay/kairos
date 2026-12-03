@@ -1,6 +1,7 @@
 # PLAN — Offline support + sync
 
 **Status (2026-06-23):** **Phase 0 SHIPPED to prod** (offline READ — commit `3677b7e`). **Phase 1 BUILT + verified locally** (offline WRITES — outbox + optimistic apply + replay), not yet deployed. **Phase 2 (font self-host) skipped as redundant** — the SW already runtime-caches the serif, so it survives offline after the first online load (which always happens).
+**Update (2026-12-02):** the cache + outbox are now **per account** and wiped on sign-out — see §10 (branch `worktree-offline-per-account`, not yet on `main`).
 **Decisions locked (Philipp):** offline scope = **Everything** (capture, complete, edit, move, *and* drag-reorder); conflict policy = **silent last-write-wins** (offline change wins, no prompt); rollout = **Phase 0 first**; offline scores = **frozen until resync** (no JS scoring port).
 
 **Phase 1 verification (local, port 8766):** offline (fetch forced to fail) → completed a task + captured + edited another; all three applied optimistically (chip "Offline · 3", board re-rendered from the mutated snapshot); reconnect → outbox drained → server board confirmed: completed task now `[x]` in Done, edit persisted with the new title (no duplicate, fields preserved), both captures landed as Inbox intake lines. Outbox empty, chip back to synced. Pure logic (applyOp + raw-chain threading incl. chained-edit and edit-then-complete) covered by `web/offline.test.js` (13 node:test cases); both suites in CI (113 Python + 13 JS).
@@ -113,3 +114,23 @@ RECONNECT         online event / app foreground / startup ──> drainOutbox()
 
 - SW version = combined shell md5 → every `git push` (auto-deploy via cron-pull, [[kiros-multiuser-plan]]) ships a new SW → clients reinstall → fresh shell. No manual cache purge.
 - First load after deploy: SW updates in background, takes control next navigation (`clients.claim`). Aligns with the existing `?v=<md5>` busting — they don't fight (SW matches shell with `ignoreSearch`).
+
+## 10. Per-account storage (2026-12-02)
+
+**Why:** Phases 0–1 predate open signup. One IndexedDB database (`kiros`) held everything, keyed by API path only, and sign-out cleared nothing. Reproduced in a browser before the fix: (1) with account B signed in and the server unreachable, B was shown A's cached board; (2) a task A queued offline was created on B's board when B signed in after A's session had expired.
+
+**Now** (`web/offline.js`; wired from `api()`, the Log out handler and `profPost` in `web/app.js` — no server change):
+
+- **One database per account:** `kiros-acct-<first 24 hex of SHA-256(email)>`. The address itself is in no database name or localStorage key. The stores are unchanged (`snapshots` by path, `outbox`).
+- **A page touches a database only while three things agree:** the browser still holds the login session the page was loaded under (the `kiros_csrf` cookie — new on every login, cleared with the session cookie), a *fresh* `/api/me` has named that session's account (`identify`), and it has not been signed out (`forget`). `localStorage["kiros.offline.who"]` keeps the account key + a hash of the session token, so an offline cold start in the same session still finds its data. No known account → nothing is read, cached, queued or replayed; an offline write then fails visibly instead of queueing.
+- **Replay** sends the page's own session token as `X-Kiros-CSRF`: if the cookies were swapped mid-drain, the server's double-submit check refuses the write.
+- **Log out and deactivation wipe** the account's database on this device (stores emptied, then the database deleted) and mark that login session signed-out for every tab. Writes still un-synced at that moment are discarded with it. A wipe cut short (page closed, IndexedDB stuck > 4 s) is finished on the next load. Only the session's own account is wiped — Log out in a tab whose session has since been replaced wipes nothing.
+- **An expired session (401 → `/login`) wipes nothing.** The same person signing back in gets the cache back and the queued writes replayed on the first load; someone else signing in or out in between does not touch them.
+- **Upgrade:** the old shared `kiros` database is deleted on the first load of this build — its cache and queue have no owner, so nobody may inherit them. Writes queued under the old build and not yet synced when this build first loads are lost — e.g. queued offline in an old page and the app reopened before reconnecting.
+- Needs WebCrypto, i.e. a secure context (https / localhost) — as the service worker does; elsewhere nothing is stored.
+
+**Accepted edges:** an account that never signs out leaves its data on the device (readable with browser dev tools; never through the app by another account) — there is no expiry sweep; a tab left open while someone else signs in keeps *displaying* its old page until reloaded (its offline layer is inert from then on); Log out while offline wipes the device but cannot end the server session.
+
+**Tests:** `web/offline.test.js` runs the real module against an in-memory IndexedDB / localStorage / cookie jar and a CSRF-checking fake server (27 cases: isolation both ways, no cross-account replay, sign-out + deactivation wipe, expired session keeps + replays, stale tab, legacy drop, no address in names, a stuck IndexedDB). Checked in a browser with the two `dev_seed.py` accounts.
+
+**Deploy note:** the first page load that runs this build (the second load after the deploy — the first still runs the old cached shell) drops the old cache, and nothing is cached again until `/api/me` has answered once. Open the app online once after deploying before relying on it offline.
