@@ -57,6 +57,14 @@
         <button class="tab" data-view="now">Next</button>
         <button class="tab" data-view="stats">Stats</button>
       </nav>
+      <!-- Phones: the tabs collapse into this one pill (order: Stats · Today · Board · Next · Matrix). -->
+      <select id="view-pick" class="view-pick" aria-label="View">
+        <option value="stats">Stats</option>
+        <option value="today">Today</option>
+        <option value="board" selected>Board</option>
+        <option value="now">Next</option>
+        <option value="matrix">Matrix</option>
+      </select>
       <div class="top-right">
         <!-- Per-view filter/sort controls live in the header — only the active view's set shows. -->
         <div id="top-tools" class="top-tools">

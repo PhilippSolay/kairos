@@ -1910,6 +1910,21 @@ function addDoneButton(card, t) {
   card.appendChild(btn);
 }
 
+// A swipe committed toward a neighbouring column: the card flies off that way, its slot
+// closes, and the task moves (moveTask toasts and reloads the board).
+async function swipeToLane(card, t, lane, dir) {
+  if (card.dataset.completing === "1") return;
+  card.dataset.completing = "1";
+  if (navigator.vibrate) navigator.vibrate(14);
+  if (!prefersReducedMotion()) {
+    card.classList.add("b-swipe-commit");
+    card.style.transform = "translateX(" + (dir > 0 ? "115%" : "-115%") + ")";
+    await sleep(150);
+    await collapseCard(card);
+  }
+  await moveTask(t, lane);
+}
+
 // Move a task to another status by drag-drop. "done" column → complete (logs Stats);
 // any lane → rebuild the task in that lane (clears assignee unless target is Delegated; un-dones if it was done).
 // insertIdx (Custom sort only) drops the moved card into that exact slot of the target column.
@@ -1991,15 +2006,23 @@ function makeCardDraggable(card, t, opts = {}) {
     const isTouch = e.pointerType === "touch";
     const id = e.pointerId, sx = e.clientX, sy = e.clientY;
     let dragging = false, armed = !isTouch && !noDrag, ghost = null;
-    let swiping = false, swiped = false;            // swipe-right-to-complete (touch, non-Done cards only)
-    const canSwipe = isTouch && !t.done;
+    // Touch swipe. On the Board: right → the next column, left → the previous one (right of
+    // Today is Done, which completes it). Elsewhere (the Today screen): right → complete.
+    let swiping = false, swiped = false, swipeDir = 0;
+    const onBoard = !!card.closest(".board-col");
+    const source = t.done ? "done" : t.lane;
+    const at = BOARD_LANES.indexOf(source);
+    const nextLane = onBoard ? (at >= 0 ? BOARD_LANES[at + 1] || null : null) : (t.done ? null : "done");
+    const prevLane = onBoard && at > 0 ? BOARD_LANES[at - 1] : null;
+    const laneFor = (dx) => (dx > 0 ? nextLane : prevLane);
+    const canSwipe = isTouch && !!(nextLane || prevLane);
     const lp = (isTouch && !noDrag) ? setTimeout(() => { armed = true; card.style.touchAction = "none"; if (navigator.vibrate) navigator.vibrate(12); }, 250) : 0;
     const swipeTo = (dx) => {
-      const d = Math.min(SWIPE_MAX_PX, Math.max(0, dx));
+      const d = swipeDir > 0 ? Math.min(SWIPE_MAX_PX, Math.max(0, dx)) : Math.max(-SWIPE_MAX_PX, Math.min(0, dx));
       card.style.transform = "translateX(" + d + "px)";
-      const p = Math.min(1, d / SWIPE_DONE_PX);
+      const p = Math.min(1, Math.abs(d) / SWIPE_DONE_PX);
       card.style.setProperty("--swipe-p", p.toFixed(3));
-      const ready = d >= SWIPE_DONE_PX;
+      const ready = Math.abs(d) >= SWIPE_DONE_PX;
       if (ready !== swiped && navigator.vibrate) navigator.vibrate(ready ? 14 : 6);   // tick crossing the line
       swiped = ready;
       card.classList.toggle("b-swipe-ready", ready);
@@ -2035,19 +2058,25 @@ function makeCardDraggable(card, t, opts = {}) {
     };
     const move = (ev) => {
       const dx = ev.clientX - sx, dy = ev.clientY - sy;
-      // Swipe-right to complete (toward the Done column): a clear rightward flick, before the long-press arms.
+      // Swipe: a clear sideways flick toward a column that exists, before the long-press arms.
       if (canSwipe && !dragging && !armed && !swiping &&
-          dx > SWIPE_ARM_PX && Math.abs(dx) > Math.abs(dy) * 1.3) {
+          Math.abs(dx) > SWIPE_ARM_PX && Math.abs(dx) > Math.abs(dy) * 1.3 && laneFor(dx)) {
         swiping = true;
+        swipeDir = dx > 0 ? 1 : -1;
+        const target = laneFor(dx);
         clearTimeout(lp);                 // this gesture is a swipe, never a drag
         card.style.touchAction = "none";
+        card.dataset.swipeLabel = target === "done" ? "✓ done"
+          : swipeDir > 0 ? laneLabel(target) + " →" : "← " + laneLabel(target);
         card.classList.add("b-swiping");
+        card.classList.toggle("b-swipe-move", target !== "done");
+        card.classList.toggle("b-swipe-back", swipeDir < 0);
       }
       if (swiping) { ev.preventDefault(); swipeTo(dx); return; }
       const far = Math.hypot(dx, dy) > 6;
       if (!dragging) {
         if (!armed) {
-          const swipeIntent = canSwipe && dx > 0 && Math.abs(dx) > Math.abs(dy);   // may still become a swipe
+          const swipeIntent = canSwipe && Math.abs(dx) > Math.abs(dy) && !!laneFor(dx);   // may still become a swipe
           if (far && !swipeIntent) end(ev, true);   // pre-long-press move on touch = scroll → bail
           return;
         }
@@ -2070,8 +2099,11 @@ function makeCardDraggable(card, t, opts = {}) {
       if (swiping) {
         card.classList.remove("b-swiping", "b-swipe-ready");
         try { card.releasePointerCapture(id); } catch (_) {}
-        if (!bail && swiped) {
+        const target = swipeDir > 0 ? nextLane : prevLane;
+        if (!bail && swiped && target === "done") {
           completeCard(card, t, "swipe");                 // commit → flick out + collapse + complete
+        } else if (!bail && swiped) {
+          swipeToLane(card, t, target, swipeDir);         // commit → flick out + collapse + move
         } else {
           card.classList.add("b-swipe-snap");             // under threshold → spring back
           card.style.transform = "";
@@ -2163,6 +2195,7 @@ function effortPill(items) {
 
 function renderBoard() {
   const board = $("#board");
+  const keepX = board.scrollLeft;   // phones show one column at a time: a re-render must not jump back to the first
   board.innerHTML = "";
   let tasks = mg.tasks;
   if (boardFilter.company) tasks = tasks.filter((t) => t.company === boardFilter.company);
@@ -2206,10 +2239,13 @@ function renderBoard() {
     }
     board.appendChild(col);
   });
+  board.scrollLeft = keepX;
 }
 
 function switchView(name) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("is-active", b.dataset.view === name));
+  const pick = document.getElementById("view-pick");
+  if (pick && [...pick.options].some((o) => o.value === name)) pick.value = name;   // phones: the pill shows the view
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("is-active", v.id === "view-" + name));
   document.querySelectorAll(".vtools").forEach((v) => v.classList.toggle("is-active", v.dataset.view === name));  // header filter/sort follows the active view
   if (name !== "board") { clearBoardSearch(); setSearchOpen(false); }  // collapse + clear board search when leaving it
@@ -2240,6 +2276,8 @@ window.addEventListener("resize", () => {
 });
 
 document.querySelectorAll(".tab").forEach((b) => b.onclick = () => { location.hash = b.dataset.view; });
+const viewPick = document.getElementById("view-pick");
+if (viewPick) viewPick.onchange = () => { location.hash = viewPick.value; };
 
 // Manage wiring
 $("#editor-panel").onsubmit = (e) => e.preventDefault();
