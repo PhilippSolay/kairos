@@ -91,7 +91,8 @@ From the security review:
   under one key for everybody: on a shared browser the next account found the previous
   person's dictation in the box. They are now kept per account and dropped on sign-out.
 - **The privacy note said less than is sent.** It named the dump and category names; the request
-  also carries company and project names and a few task titles. The note now says so.
+  also carries company and project names and a few task titles. The note was corrected — and
+  later removed altogether (2026-12-03, owner's call: a minimal modal).
 - **One bad character could erase every note.** A lone surrogate (half an emoji from a bad
   paste) in any description truncated `descriptions.json` to zero bytes and then failed. Both
   the notes file and the board are now encoded first and swapped in atomically.
@@ -228,7 +229,8 @@ it; all inside one 90-second budget.
   time, and the write never creates a company or category. A prompt-injected dump can at worst
   put odd tasks in your own Inbox.
 - Sent to Anthropic's API: the dump text, company, category and project names, and up to two
-  task titles per category as examples. The modal says so. In `all` mode that is other users'
+  task titles per category as examples. The modal no longer says so (removed 2026-12-03 at the
+  owner's request) — this document is where it is stated. In `all` mode that is other users'
   data going out under your API account.
 - Cost is bounded per request (dump ≤ 6000 chars, the message built from it and the board
   ≤ 60 000 chars, `max_tokens` 8000, ≤ 3 attempts in 90 s), per user (one at a time, hourly quota) and across non-admin

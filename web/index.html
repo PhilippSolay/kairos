@@ -506,22 +506,21 @@
     <div class="modal-scrim" data-dumpclose></div>
     <div class="modal-card dump-card" role="dialog" aria-modal="true" aria-labelledby="dump-title">
       <h2 id="dump-title" class="dump-title">Brain dump</h2>
+      <button type="button" class="dump-close" data-dumpclose aria-label="Close" title="Close (Esc)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
       <div id="dump-compose">
-        <p class="dump-sub">Say or type everything on your mind. Claude splits it into tasks and files them in your Inbox.</p>
-        <textarea id="dump-text" class="in ta dump-text" rows="7" autocomplete="off" autocapitalize="sentences" spellcheck="true"
-                  aria-label="Your brain dump"
-                  placeholder="“Call the supplier about the quote by Friday, book the dentist, send Sam the invoice…”"></textarea>
-        <div class="dump-meta">
-          <span class="dump-privacy">Sorted by Claude (Anthropic). Sent to their API: this text, your company, category and project names, and a few of your task titles as examples.</span>
-          <span id="dump-count" class="dump-count" aria-live="polite"></span>
+        <div class="dump-field">
+          <textarea id="dump-text" class="in ta dump-text" rows="7" autocomplete="off" autocapitalize="sentences" spellcheck="true"
+                    aria-label="Your brain dump"
+                    placeholder="Everything on your mind…"></textarea>
+          <button type="button" class="dump-send" id="dump-sort" aria-label="Sort into Inbox" title="Sort into Inbox (⌘/Ctrl + Enter)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+          </button>
         </div>
+        <span id="dump-count" class="dump-count" aria-live="polite"></span>
         <p id="dump-error" class="dump-error" role="alert" hidden></p>
-        <div class="dump-foot">
-          <button type="button" class="ghost" id="dump-asis" hidden>Save as one task</button>
-          <span class="dump-spacer"></span>
-          <button type="button" class="ghost" data-dumpclose>Cancel</button>
-          <button type="button" class="primary" id="dump-sort" title="Sort into Inbox (⌘/Ctrl + Enter)">Sort into Inbox</button>
-        </div>
+        <button type="button" class="ghost dump-asis" id="dump-asis" hidden>Save as one task</button>
       </div>
       <div id="dump-result" hidden>
         <p id="dump-summary" class="dump-summary" role="status"></p>

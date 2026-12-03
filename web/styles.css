@@ -1056,17 +1056,34 @@ kbd { font-family: var(--sans); font-size: 12px; line-height: 1; min-width: 22px
 body.wide .fab-dump { display: none; }          /* Matrix has no FABs */
 .sc-row[hidden] { display: none; }              /* same trap: the cheat-sheet row is display:flex */
 
-.dump-card { width: min(580px, 100%); gap: 14px; padding-top: 28px; }
+.dump-card { width: min(580px, 100%); gap: 14px; padding-top: 28px; position: relative; }
+.dump-close {
+  position: absolute; top: 18px; right: 18px; width: 34px; height: 34px; padding: 0; border-radius: 50%;
+  display: grid; place-items: center; background: transparent; border: 0; color: var(--muted); cursor: pointer;
+}
+.dump-close:hover { background: var(--surface-2); color: var(--text); }
+.dump-close svg { width: 18px; height: 18px; }
+.dump-field { position: relative; display: flex; }
+.dump-field .dump-text { flex: 1; padding-bottom: 58px; resize: none; }     /* room for the send button */
+.dump-send {
+  position: absolute; right: 12px; bottom: 12px; width: 40px; height: 40px; padding: 0; border-radius: 50%;
+  display: grid; place-items: center; background: var(--accent); color: var(--bg); border: 0; cursor: pointer;
+  transition: transform 0.15s var(--ease), opacity 0.15s var(--ease);
+}
+.dump-send:hover { transform: scale(1.06); }
+.dump-send:disabled { opacity: 0.45; cursor: default; transform: none; }
+.dump-send svg { width: 20px; height: 20px; }
+.dump-asis { align-self: flex-start; padding: 11px 18px; }
+.dump-asis[hidden] { display: none; }
 .dump-title { font-family: var(--display); font-size: 30px; font-weight: 600; line-height: 1.1; }
 #dump-compose, #dump-result { display: flex; flex-direction: column; gap: 12px; }
 #dump-compose[hidden], #dump-result[hidden] { display: none; }
-.dump-sub { color: var(--muted); font-size: 14px; margin-top: -4px; }
 .dump-text { font-size: 16px; line-height: 1.55; min-height: 176px; max-height: 46vh; }   /* 16px: iOS won't zoom on focus */
 .dump-text:focus { border-color: var(--accent); }
 .dump-text::placeholder { color: var(--faint); }
 .dump-text[readonly] { opacity: 0.55; }
-.dump-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 12px; color: var(--faint); }
-.dump-count { flex: none; color: var(--muted); white-space: nowrap; }
+.dump-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.dump-count:empty { display: none; }
 .dump-count.over { color: var(--over); }
 .dump-error {
   font-size: 14px; color: var(--circle); background: var(--surface-2);

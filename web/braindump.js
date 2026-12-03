@@ -278,7 +278,6 @@
     const ta = byId("dump-text"), count = byId("dump-count"), error = byId("dump-error");
     const sortBtn = byId("dump-sort"), asIsBtn = byId("dump-asis");
     const summaryEl = byId("dump-summary"), list = byId("dump-list"), undoBtn = byId("dump-undo");
-    const sortLabel = sortBtn.textContent;
 
     // phase   — what the card shows: compose · sorting · result
     // attempt — the unfinished submission {dumpId, text}; persisted, so a retry reuses its id
@@ -297,7 +296,7 @@
       card.setAttribute("aria-busy", String(busy));
       ta.readOnly = busy;
       sortBtn.disabled = busy;
-      sortBtn.textContent = busy ? "Sorting…" : sortLabel;
+      sortBtn.setAttribute("aria-busy", String(busy));    // an icon button: the card's sweep bar shows the work
     }
 
     function setError(message, offerAsIs) {
