@@ -2500,7 +2500,20 @@ $("#capture").onsubmit = (e) => {
 };
 
 // --- Appearance: theme / accent / background image -------------------------
-const ACCENTS = ["#D97757", "#E0A458", "#8AAE7F", "#6C8EBF", "#9B7EBD", "#C97B91"];
+// "" = the theme's own accent (gold on Dark, clay on Light, cyan→violet on Midnight).
+const ACCENTS = ["", "#D4704F", "#E0A458", "#8AAE7F", "#6C8EBF", "#9B7EBD", "#C97B91"];
+const LEGACY_DEFAULT_ACCENT = "#d97757";   // the old built-in default — read as "theme default"
+const ACCENT_PROPS = ["--accent", "--accent-hover", "--accent-soft", "--accent-2"];
+const THEME_COLORS = { light: "#F6F3EC", dark: "#17120D", midnight: "#080B1A" };
+function normAccent(c) { return c && String(c).toLowerCase() !== LEGACY_DEFAULT_ACCENT ? c : ""; }
+function accentVars(c) {
+  return {
+    "--accent": c,
+    "--accent-hover": `color-mix(in srgb, ${c} 82%, #fff)`,
+    "--accent-soft": `color-mix(in srgb, ${c} 15%, transparent)`,
+    "--accent-2": `color-mix(in srgb, ${c} 68%, #000)`,
+  };
+}
 let uiPrefs = { theme: "system", accent: "", bgColor: "", bgImage: null, bgOpacity: 0.2, companyIcons: {}, laneLabels: {}, companyColors: {}, companyColorStyle: "dot" };
 
 function resolveTheme(pref) {
@@ -2509,12 +2522,17 @@ function resolveTheme(pref) {
     : pref;
 }
 function applyTheme(pref) {
-  document.documentElement.dataset.theme = resolveTheme(pref);
+  const t = resolveTheme(pref);
+  document.documentElement.dataset.theme = t;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta && THEME_COLORS[t]) meta.content = THEME_COLORS[t];
   try { localStorage.setItem("kiros-theme", pref); } catch (e) {}
 }
 function applyAccent(color) {
+  color = normAccent(color);
   const root = document.documentElement.style;
-  if (color) root.setProperty("--accent", color); else root.removeProperty("--accent");
+  ACCENT_PROPS.forEach((p) => root.removeProperty(p));
+  if (color) { const v = accentVars(color); Object.keys(v).forEach((k) => root.setProperty(k, v[k])); }
   try { color ? localStorage.setItem("kiros-accent", color) : localStorage.removeItem("kiros-accent"); } catch (e) {}
 }
 function applyBg(image, opacity) {
@@ -2533,15 +2551,16 @@ function saveUiPrefs(patch) {
   return api("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).catch(() => {});
 }
 function isAppearanceCustomized() {
-  const customAccent = uiPrefs.accent && uiPrefs.accent.toLowerCase() !== ACCENTS[0].toLowerCase();
+  const customAccent = !!normAccent(uiPrefs.accent);
   return !!(customAccent || uiPrefs.bgColor || uiPrefs.bgImage);
 }
 function syncAppearanceUI() {
-  const activePref = isAppearanceCustomized() ? "custom" : (uiPrefs.theme || "system");
+  const pref = uiPrefs.theme || "system";
   document.querySelectorAll("#theme-seg button").forEach((b) =>
-    b.classList.toggle("on", b.dataset.themePref === activePref));
+    b.classList.toggle("on", b.dataset.themePref === pref));
+  const note = $("#theme-custom-note"); if (note) note.hidden = !isAppearanceCustomized();
   document.querySelectorAll("#accent-swatches .swatch[data-color]").forEach((s) =>
-    s.classList.toggle("on", s.dataset.color === (uiPrefs.accent || ACCENTS[0])));
+    s.classList.toggle("on", s.dataset.color === normAccent(uiPrefs.accent)));
   document.querySelectorAll("#bgcolor-swatches .swatch[data-bgcolor]").forEach((s) =>
     s.classList.toggle("on", s.dataset.bgcolor === uiPrefs.bgColor));
   const op = $("#bg-opacity");
@@ -2555,13 +2574,14 @@ function buildSwatches() {
   if (!wrap || wrap.childElementCount) return;
   ACCENTS.forEach((c) => {
     const b = el("button", "swatch");
-    b.type = "button"; b.dataset.color = c; b.style.background = c; b.title = c;
+    b.type = "button"; b.dataset.color = c;
+    if (c) { b.style.background = c; b.title = c; } else { b.classList.add("swatch-theme"); b.title = "Theme default"; }
     b.onclick = () => { applyAccent(c); saveUiPrefs({ accent: c }); syncAppearanceUI(); };
     wrap.appendChild(b);
   });
   const custom = el("button", "swatch swatch-custom");
   custom.type = "button"; custom.title = "Custom color";
-  const inp = el("input"); inp.type = "color"; inp.value = uiPrefs.accent || ACCENTS[0];
+  const inp = el("input"); inp.type = "color"; inp.value = normAccent(uiPrefs.accent) || ACCENTS[1];
   inp.oninput = () => applyAccent(inp.value);
   inp.onchange = () => { saveUiPrefs({ accent: inp.value }); syncAppearanceUI(); };
   custom.appendChild(inp); wrap.appendChild(custom);
@@ -2569,7 +2589,7 @@ function buildSwatches() {
 
 // Background color → derive a cohesive, readable palette from one color.
 const BG_COLORS = ["#1A1815", "#14161B", "#211A15", "#1C1620", "#F6F3EC", "#ECE7DC", "#E9EEF2"];
-const BGVARS = ["--bg", "--glow", "--surface", "--surface-2", "--text", "--muted", "--border", "--logo-filter"];
+const BGVARS = ["--bg", "--glow", "--surface", "--surface-2", "--text", "--muted", "--border", "--logo-filter", "--bg-art"];
 function hexToRgb(hex) {
   hex = String(hex || "").replace("#", "");
   if (hex.length === 3) hex = hex.split("").map((c) => c + c).join("");
@@ -2592,6 +2612,7 @@ function bgColorVars(color) {
     "--muted": light ? "rgba(28,26,23,0.62)" : "rgba(236,234,227,0.6)",
     "--border": light ? "rgba(28,26,23,0.13)" : "rgba(236,234,227,0.1)",
     "--logo-filter": light ? "brightness(0) opacity(0.7)" : "none",
+    "--bg-art": "none",   // a chosen bg color replaces the theme's light leaks
   };
 }
 function applyBgColor(color) {
@@ -2637,6 +2658,7 @@ function resizeImage(file, maxDim, cb) {
 }
 function applyUiPrefs(p) {
   uiPrefs = { ...uiPrefs, ...(p || {}) };
+  uiPrefs.accent = normAccent(uiPrefs.accent);
   applyTheme(uiPrefs.theme || "system");
   applyAccent(uiPrefs.accent || "");
   applyBgColor(uiPrefs.bgColor || "");
@@ -2897,6 +2919,7 @@ const ONB_RENDER = {
          <button type="button" data-t="system">System</button>
          <button type="button" data-t="light">Light</button>
          <button type="button" data-t="dark">Dark</button>
+         <button type="button" data-t="midnight">Midnight</button>
        </div>
        <div class="swatches onb-accents"></div>`;
     const seg = wrap.querySelector(".onb-themeseg");
@@ -2905,8 +2928,8 @@ const ONB_RENDER = {
     syncSeg();
     const accents = wrap.querySelector(".onb-accents");
     ACCENTS.forEach((c) => {
-      const b = el("button", "swatch" + ((uiPrefs.accent || ACCENTS[0]) === c ? " on" : ""));
-      b.type = "button"; b.style.background = c;
+      const b = el("button", "swatch" + (normAccent(uiPrefs.accent) === c ? " on" : "") + (c ? "" : " swatch-theme"));
+      b.type = "button"; if (c) b.style.background = c; else b.title = "Theme default";
       b.onclick = () => { applyAccent(c); saveUiPrefs({ accent: c }); accents.querySelectorAll(".swatch").forEach((x) => x.classList.remove("on")); b.classList.add("on"); };
       accents.appendChild(b);
     });
@@ -2943,7 +2966,6 @@ function initAppearance() {
   document.querySelectorAll("#theme-seg button").forEach((b) =>
     b.onclick = () => {
       const pref = b.dataset.themePref;
-      if (pref === "custom") return;                            // "Custom" reflects state; it isn't a setting
       applyTheme(pref);
       const patch = { theme: pref };
       if (uiPrefs.bgColor) { applyBgColor(""); patch.bgColor = ""; }   // reveal the preset theme

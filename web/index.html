@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark light" />
-  <meta name="theme-color" content="#1A1815" />
+  <meta name="theme-color" content="#17120D" />
   <title>Kiros</title>
   <!-- iOS home-screen app: launch standalone, dark status bar, white koru on warm-dark icon -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -27,8 +27,16 @@
           ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
           : pref;
         document.documentElement.dataset.theme = resolved;
+        var t = { light: "#F6F3EC", dark: "#17120D", midnight: "#080B1A" }[resolved];
+        if (t) document.querySelector('meta[name="theme-color"]').content = t;
         var accent = localStorage.getItem("kiros-accent");
-        if (accent) document.documentElement.style.setProperty("--accent", accent);
+        if (accent && accent.toLowerCase() !== "#d97757") {   // keep in sync with accentVars() in app.js
+          var st = document.documentElement.style;
+          st.setProperty("--accent", accent);
+          st.setProperty("--accent-hover", "color-mix(in srgb, " + accent + " 82%, #fff)");
+          st.setProperty("--accent-soft", "color-mix(in srgb, " + accent + " 15%, transparent)");
+          st.setProperty("--accent-2", "color-mix(in srgb, " + accent + " 68%, #000)");
+        }
         var bv = localStorage.getItem("kiros-bgvars");
         if (bv) { var o = JSON.parse(bv); for (var k in o) document.documentElement.style.setProperty(k, o[k]); }
       } catch (e) {}
@@ -353,12 +361,12 @@
       </div>
       <div class="appear">
         <section>
-          <h3>Theme</h3>
-          <div class="appear-seg" id="theme-seg">
-            <button type="button" data-theme-pref="system">System</button>
-            <button type="button" data-theme-pref="light">Light</button>
-            <button type="button" data-theme-pref="dark">Dark</button>
-            <button type="button" data-theme-pref="custom" id="theme-custom">Custom</button>
+          <h3>Theme <span class="appear-note" id="theme-custom-note" hidden>· customized</span></h3>
+          <div class="theme-tiles" id="theme-seg">
+            <button type="button" class="theme-tile" data-theme-pref="system"><span class="tt-prev tt-system"><i></i><i></i><b></b></span>System</button>
+            <button type="button" class="theme-tile" data-theme-pref="light"><span class="tt-prev tt-light"><i></i><i></i><b></b></span>Light</button>
+            <button type="button" class="theme-tile" data-theme-pref="dark"><span class="tt-prev tt-dark"><i></i><i></i><b></b></span>Dark</button>
+            <button type="button" class="theme-tile" data-theme-pref="midnight"><span class="tt-prev tt-midnight"><i></i><i></i><b></b></span>Midnight</button>
           </div>
         </section>
         <section>

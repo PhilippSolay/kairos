@@ -1,21 +1,25 @@
-/* Kiros — calm, low-arousal, single-focus. Warm dark for late nights.
-   One accent (ember) reserved for the single action that matters. */
+/* Kiros — calm, low-arousal, single-focus. Three themes: Dark (brown + gold, the default),
+   Light, Midnight (navy with cyan→violet gradients). One accent reserved for the action that matters. */
 :root {
-  --bg: #1A1815;              /* warm black (Claude-style dark) */
-  --surface: #221F1C;
-  --surface-2: #2B2825;
-  --text: #ECEAE3;            /* warm off-white */
-  --muted: #9C968C;
-  --faint: #645E56;
-  --accent: #D97757;          /* clay/coral — the color that drives action */
-  --accent-hover: #E4886B;
-  --accent-soft: rgba(217, 119, 87, 0.15);
-  --done: #8AAE7F;            /* soft jade — positive, never loud */
-  --circle: #C79468;          /* avoidance signal — warm clay, never red */
-  --over: #C9534A;            /* over-capacity warning — the one place red is allowed */
-  --border: rgba(236, 234, 227, 0.09);
-  --shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.78);
-  --glow: #211E1A;             /* warm radial glow behind the page (themed) */
+  --bg: #17120D;              /* deep espresso brown */
+  --surface: #211913;
+  --surface-2: #2C221A;
+  --text: #F1E7D6;            /* warm parchment */
+  --muted: #A8977F;
+  --faint: #6B5D4C;
+  --accent: #D6A84E;          /* burnished gold — the color that drives action */
+  --accent-hover: #E5BC66;
+  --accent-soft: rgba(214, 168, 78, 0.15);
+  --accent-2: #A87A2A;        /* gradient partner for the accent (buttons, FAB, selected) */
+  --done: #9DB47F;            /* soft jade — positive, never loud */
+  --circle: #C98F5E;          /* avoidance signal — warm clay, never red */
+  --over: #D0584C;            /* over-capacity warning — the one place red is allowed */
+  --border: rgba(241, 214, 170, 0.10);
+  --shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.85);
+  --glow: #2E2010;             /* warm radial glow behind the page (themed) */
+  --bg-art: radial-gradient(900px 520px at 88% 108%, rgba(214, 168, 78, 0.09), transparent 62%);
+  --grad: linear-gradient(135deg, var(--accent-hover) 0%, var(--accent) 45%, var(--accent-2) 100%);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.06);   /* top-edge highlight that lifts a surface */
   --logo-filter: none;         /* darkens the white koru mark on light backgrounds */
   --serif: ui-serif, "New York", Georgia, "Times New Roman", serif;
   --display: "Cormorant Garamond", ui-serif, Georgia, "Times New Roman", serif;
@@ -28,7 +32,9 @@
 
 body {
   background:
+    var(--bg-art),
     radial-gradient(1200px 600px at 50% -10%, var(--glow) 0%, var(--bg) 60%);
+  background-attachment: fixed;
   color: var(--text);
   font-family: var(--sans);
   -webkit-font-smoothing: antialiased;
@@ -64,8 +70,8 @@ body.wide .shell { padding-bottom: 20px; }   /* Matrix has no FAB — reclaim th
 }
 .icon-btn { background: var(--surface); border: 1px solid var(--border); color: var(--muted); width: 34px; height: 34px; border-radius: 50%; font-size: 15px; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all 0.18s var(--ease); flex-shrink: 0; }
 .icon-btn:hover { color: var(--text); border-color: var(--muted); }
-.fab { position: fixed; right: 28px; bottom: 28px; width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: #1a1209; border: 0; font-size: 30px; line-height: 1; cursor: pointer; box-shadow: var(--shadow); z-index: 40; display: flex; align-items: center; justify-content: center; transition: transform 0.12s var(--ease), background 0.2s var(--ease); }
-.fab:hover { background: var(--accent-hover); }
+.fab { position: fixed; right: 28px; bottom: 28px; width: 56px; height: 56px; border-radius: 50%; background: var(--grad); color: #1a1209; border: 0; font-size: 30px; line-height: 1; cursor: pointer; box-shadow: var(--shadow); z-index: 40; display: flex; align-items: center; justify-content: center; transition: transform 0.12s var(--ease), background 0.2s var(--ease); }
+.fab:hover { filter: brightness(1.08); }
 .fab:active { transform: scale(0.94); }
 .tab {
   border: 0; background: transparent; color: var(--muted); font-family: inherit;
@@ -108,11 +114,11 @@ body.wide .shell { padding-bottom: 20px; }   /* Matrix has no FAB — reclaim th
 .frog-cal.ok { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 
 button.primary {
-  background: var(--accent); color: #1a1209; border: 0; font-family: inherit; font-weight: 600;
-  font-size: 15px; padding: 13px 22px; border-radius: 12px; cursor: pointer;
-  transition: transform 0.12s var(--ease), background 0.2s var(--ease);
+  background: var(--grad); color: #1a1209; border: 0; font-family: inherit; font-weight: 600;
+  font-size: 15px; padding: 13px 22px; border-radius: 12px; cursor: pointer; box-shadow: var(--sheen);
+  transition: transform 0.12s var(--ease), filter 0.2s var(--ease);
 }
-button.primary:hover { background: var(--accent-hover); }
+button.primary:hover { filter: brightness(1.08); }
 button.primary:active { transform: scale(0.97); }
 button.ghost {
   background: transparent; color: var(--text); border: 1px solid var(--border); font-family: inherit;
@@ -865,6 +871,59 @@ html[data-theme="light"] {
   --shadow: 0 18px 50px -24px rgba(60, 45, 30, 0.26);
   --glow: #FFFFFF;
   --logo-filter: brightness(0) opacity(0.7);
+  --accent-2: #A9462A;
+  --bg-art: radial-gradient(900px 520px at 90% 105%, rgba(217, 119, 87, 0.08), transparent 62%);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+/* Midnight — deep navy, cyan → violet light leaks. Surfaces stay opaque so text never fights the gradient. */
+html[data-theme="midnight"] {
+  --bg: #080B1A;
+  --surface: #111637;
+  --surface-2: #1A2150;
+  --text: #E6EAFB;
+  --muted: #97A0C7;
+  --faint: #5A6391;
+  --accent: #6FD3F5;           /* ice cyan */
+  --accent-hover: #93E1FA;
+  --accent-soft: rgba(111, 211, 245, 0.14);
+  --accent-2: #9B87F5;         /* violet — the other end of every gradient */
+  --done: #7DE0B4;
+  --circle: #F0B37E;
+  --over: #F2707F;
+  --border: rgba(150, 170, 255, 0.13);
+  --shadow: 0 24px 60px -24px rgba(2, 4, 24, 0.9);
+  --glow: #121A45;
+  --grad: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+  --sheen: inset 0 1px 0 rgba(170, 190, 255, 0.10);
+  --bg-art:
+    radial-gradient(1000px 680px at 8% -8%, rgba(64, 140, 230, 0.44), transparent 62%),
+    radial-gradient(900px 640px at 98% 12%, rgba(132, 100, 240, 0.38), transparent 60%),
+    radial-gradient(1100px 720px at 40% 120%, rgba(60, 200, 230, 0.22), transparent 60%),
+    linear-gradient(165deg, #0D1338 0%, #080B1A 52%, #110C2B 100%);
+}
+html[data-theme="midnight"] .b-card {
+  background: linear-gradient(160deg, rgba(38, 47, 102, 0.92), rgba(21, 27, 64, 0.92));
+  box-shadow: var(--sheen);
+}
+html[data-theme="midnight"] .b-card:hover {
+  border-color: rgba(111, 211, 245, 0.35);
+  box-shadow: var(--sheen), 0 10px 30px -14px rgba(111, 211, 245, 0.45);
+}
+html[data-theme="midnight"] .tab.is-active {
+  background: linear-gradient(135deg, rgba(111, 211, 245, 0.22), rgba(155, 135, 245, 0.26));
+  box-shadow: var(--sheen);
+}
+html[data-theme="midnight"] .editor-panel,
+html[data-theme="midnight"] .account-menu {
+  background: linear-gradient(170deg, #1A2152 0%, #10153A 55%, #0E1130 100%);
+}
+html[data-theme="midnight"] .brand-logo { filter: drop-shadow(0 0 10px rgba(111, 211, 245, 0.45)); }
+
+/* Depth for every theme: floating panels get a faint top-lit gradient + edge highlight. */
+.editor-panel, .account-menu {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 93%, #fff 7%), var(--surface) 40%);
+  box-shadow: var(--shadow), var(--sheen);
 }
 /* The white koru mark darkens on any light background (light theme OR a light bg color). */
 .brand-logo { filter: var(--logo-filter); }
@@ -881,14 +940,70 @@ html[data-theme="light"] {
 .appear { display: flex; flex-direction: column; gap: 22px; margin-top: 8px; }
 .appear section { display: flex; flex-direction: column; gap: 10px; }
 .appear h3 { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; }
+.appear-note { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--accent); }
+.appear-note[hidden] { display: none; }
+
+/* Theme picker — live mini previews, not a flat segmented control */
+.theme-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.theme-tile {
+  background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; font-size: 13px;
+  color: var(--muted); display: flex; flex-direction: column; gap: 8px; text-align: center;
+  transition: color 0.15s var(--ease);
+}
+.theme-tile:hover, .theme-tile.on { color: var(--text); }
+.theme-tile.on { font-weight: 600; }
+.tt-prev {
+  position: relative; display: block; height: 66px; border-radius: 13px; overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 18px -12px rgba(0, 0, 0, 0.7);
+  transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+.theme-tile:hover .tt-prev { transform: translateY(-2px); }
+.theme-tile.on .tt-prev {
+  border-color: transparent;
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent), 0 12px 26px -12px var(--accent);
+}
+.tt-prev i { position: absolute; left: 9px; height: 9px; border-radius: 4px; background: var(--tt-card); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+.tt-prev i:nth-child(1) { top: 13px; width: 62%; }
+.tt-prev i:nth-child(2) { top: 28px; width: 42%; opacity: 0.75; }
+.tt-prev b { position: absolute; right: 9px; bottom: 9px; width: 16px; height: 16px; border-radius: 50%; background: var(--tt-acc); box-shadow: 0 0 10px -1px var(--tt-glow, transparent); }
+.tt-light {
+  background: radial-gradient(90% 110% at 15% 0%, #FFFFFF, #EFE8DB);
+  --tt-card: #FFFFFF; --tt-acc: linear-gradient(135deg, #E4886B, #A9462A);
+}
+.tt-light i { box-shadow: 0 1px 3px rgba(60, 45, 30, 0.16); }
+.tt-dark {
+  background:
+    radial-gradient(90% 100% at 95% 115%, rgba(214, 168, 78, 0.45), transparent 60%),
+    radial-gradient(90% 100% at 20% -10%, #3A2A17, #15100B 75%);
+  --tt-card: #33271C; --tt-acc: linear-gradient(135deg, #F0CC78, #A87A2A); --tt-glow: rgba(214, 168, 78, 0.8);
+}
+.tt-midnight {
+  background:
+    radial-gradient(75% 85% at 8% -5%, rgba(64, 140, 230, 0.7), transparent 65%),
+    radial-gradient(70% 85% at 105% 25%, rgba(140, 110, 245, 0.65), transparent 62%),
+    linear-gradient(165deg, #0D1338, #080B1A);
+  --tt-card: rgba(70, 84, 160, 0.65); --tt-acc: linear-gradient(135deg, #6FD3F5, #9B87F5); --tt-glow: rgba(111, 211, 245, 0.9);
+}
+.tt-system {
+  background: linear-gradient(120deg, #F3EDE2 0 50%, #1C150F 50% 100%);
+  --tt-card: rgba(140, 120, 100, 0.45); --tt-acc: linear-gradient(135deg, #E4886B 0 50%, #D6A84E 50%);
+}
+@media (max-width: 420px) { .theme-tiles { grid-template-columns: repeat(2, 1fr); } }
 .appear-seg { display: inline-flex; gap: 4px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 4px; }
 .appear-seg button { flex: 1; background: transparent; border: 0; color: var(--muted); font-family: inherit; font-size: 14px; padding: 8px 14px; border-radius: 999px; cursor: pointer; transition: all 0.15s var(--ease); }
-.appear-seg button.on { background: var(--accent); color: #1a1209; }
+.appear-seg button.on { background: var(--grad); color: #1a1209; box-shadow: var(--sheen); }
 .swatches { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; transition: transform 0.12s var(--ease); }
+.swatch {
+  width: 30px; height: 30px; border-radius: 50%; border: 0; cursor: pointer; padding: 0;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.28), inset 0 -2px 4px rgba(0, 0, 0, 0.22), 0 4px 10px -5px rgba(0, 0, 0, 0.6);
+  transition: transform 0.12s var(--ease), box-shadow 0.15s var(--ease);
+}
 .swatch:hover { transform: scale(1.1); }
-.swatch.on { border-color: var(--text); }
-.swatch-custom { position: relative; overflow: hidden; border: 1px dashed var(--border); background: var(--surface-2); display: flex; align-items: center; justify-content: center; }
+.swatch.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text), 0 4px 10px -5px rgba(0, 0, 0, 0.6); }
+.swatch-theme { background: var(--grad); position: relative; }
+.swatch-theme::after { content: "★"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: rgba(20, 14, 6, 0.65); }
+.swatch-custom { position: relative; overflow: hidden; border: 1px dashed var(--border); background: var(--surface-2); box-shadow: none; display: flex; align-items: center; justify-content: center; }
 .swatch-custom::before { content: "+"; color: var(--muted); font-size: 17px; line-height: 1; }
 .swatch-custom input { position: absolute; inset: -6px; opacity: 0; cursor: pointer; }
 .appear-row { display: flex; align-items: center; gap: 14px; }
@@ -896,7 +1011,7 @@ html[data-theme="light"] {
 .appear-link { background: none; border: 0; color: var(--accent); font-family: inherit; font-size: 14px; cursor: pointer; padding: 0; }
 .appear-meta { font-size: 13px; color: var(--muted); }
 .appear-row[hidden] { display: none; }   /* .appear-row sets display:flex, which would beat plain [hidden] */
-.appear-reset { width: 100%; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); font-family: inherit; font-size: 14px; padding: 10px; border-radius: 10px; cursor: pointer; margin-top: 2px; }
+.appear-reset { width: 100%; background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 90%, #fff 10%), var(--surface-2)); border: 1px solid var(--border); box-shadow: var(--sheen); color: var(--muted); font-family: inherit; font-size: 14px; padding: 10px; border-radius: 10px; cursor: pointer; margin-top: 2px; }
 .appear-reset:hover { color: var(--text); }
 .appear-reset[hidden] { display: none; }
 
