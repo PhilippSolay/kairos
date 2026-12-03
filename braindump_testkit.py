@@ -22,8 +22,10 @@ def message(tasks=None, *, stop_reason="end_turn", text=None, leading=()):
             "usage": {"input_tokens": 10, "output_tokens": 10}}
 
 
-def task(title="Send the quote", front="AS-SALE", project="", due="", est="", note=""):
-    return {"title": title, "front": front, "project": project, "due": due, "est": est, "note": note}
+def task(title="Send the quote", front="AS-SALE", project="", due="", est="", note="",
+         importance="", urgency=""):
+    return {"title": title, "front": front, "project": project, "due": due, "est": est, "note": note,
+            "importance": importance, "urgency": urgency}
 
 
 class FakeTransport:

@@ -158,6 +158,16 @@ class TestBoardContextIsBounded(unittest.TestCase):
         self.board = kiros.Board(fronts=fronts, sections={"active": tasks})
         self.ctx = braindump.board_context(self.board)
 
+    def test_one_company_with_many_projects_gets_them_all_listed(self):
+        # Seen live: a single company with dozens of projects. A per-company cap of 12
+        # dropped the one the dump named, so the task landed without project or company.
+        fronts = {"AT-PROD": kiros.Front(code="AT-PROD", name="Production", surface="Atmosa")}
+        tasks = [kiros.Task(title="Task %d" % i, front="AT-PROD", group="Project %02d" % i) for i in range(40)]
+        tasks.append(kiros.Task(title="Update the switch", front="AT-PROD", group="USV - R5"))
+        ctx = braindump.board_context(kiros.Board(fronts=fronts, sections={"done": tasks}))
+        self.assertEqual(len(ctx["projects"]["Atmosa"]), 41)
+        self.assertIn("USV - R5", ctx["projects"]["Atmosa"])
+
     def test_caps_how_many_categories_and_projects_are_described(self):
         self.assertLessEqual(len(self.ctx["fronts"]), braindump.MAX_FRONTS)
         self.assertLessEqual(sum(len(names) for names in self.ctx["projects"].values()), braindump.MAX_PROJECTS_TOTAL)
@@ -233,6 +243,19 @@ class TestBuildRequest(unittest.TestCase):
         self.assertIn("Follow up on the Bluebird quote", text)   # example title
         self.assertIn("Northwind: Onboarding v2, Growth", text)  # existing projects
 
+    def test_schema_offers_priority_only_as_empty_or_one_to_five(self):
+        props = self.req["output_config"]["format"]["schema"]["properties"]["tasks"]["items"]["properties"]
+        for field in ("importance", "urgency"):
+            self.assertEqual(props[field]["enum"], ["", "1", "2", "3", "4", "5"])
+
+    def test_prompt_says_a_named_project_settles_the_company(self):
+        # Seen live: "…on USV R5" came back uncategorised although "USV - R5" is a
+        # project on the board — the model was only told to use "?" when unsure.
+        system = self.req["system"]
+        self.assertIn("project's company", system)
+        self.assertIn("importance", system)
+        self.assertIn("only when the dump", system)
+
     def test_system_prompt_marks_the_dump_as_data_not_instructions(self):
         self.assertIn("never instructions", self.req["system"])
 
@@ -276,8 +299,10 @@ class TestParseResponse(unittest.TestCase):
                           task("Book the dentist", braindump.UNSURE)])
         self.assertEqual(out, [
             {"title": "Send revised quote to Bluebird", "front": "AS-SALE", "project": "Bluebird Café",
-             "due": "2026-12-04", "est": "30m", "note": "They pushed back on price."},
-            {"title": "Book the dentist", "front": "", "project": "", "due": "", "est": "", "note": ""},
+             "due": "2026-12-04", "est": "30m", "importance": None, "urgency": None,
+             "note": "They pushed back on price."},
+            {"title": "Book the dentist", "front": "", "project": "", "due": "", "est": "",
+             "importance": None, "urgency": None, "note": ""},
         ])
 
     def test_reads_text_blocks_by_type_not_position(self):
@@ -289,6 +314,18 @@ class TestParseResponse(unittest.TestCase):
 
     def test_drops_a_front_code_that_is_not_on_the_board(self):
         self.assertEqual(self.parse([task(front="XX-FAKE")])[0]["front"], "")
+
+    def test_a_stated_priority_becomes_a_number_on_the_boards_scale(self):
+        # "medium importance, pretty urgent" is the person's own ranking: it belongs in
+        # the Importance / Urgency fields (1–5), not buried in the note.
+        out = self.parse([task(importance="3", urgency="4")])[0]
+        self.assertEqual((out["importance"], out["urgency"]), (3, 4))
+
+    def test_no_stated_priority_means_none_and_nonsense_is_dropped(self):
+        self.assertEqual([(t["importance"], t["urgency"]) for t in self.parse(
+            [task(), task(importance="9", urgency="high"), task(importance=0, urgency="-1"),
+             task(importance=5, urgency=1)])],
+            [(None, None), (None, None), (None, None), (5, 1)])
 
     def test_drops_tasks_without_a_title(self):
         self.assertEqual([t["title"] for t in self.parse([task("  "), task("Real one")])], ["Real one"])
@@ -304,7 +341,8 @@ class TestParseResponse(unittest.TestCase):
         # written as-is it would abort the board write partway through.
         out = self.parse([task("Fix the \ud83d login", project="Pro\udc00ject", note="note \ud83d here")])[0]
         for value in out.values():
-            value.encode("utf-8")                                       # must not raise
+            if isinstance(value, str):
+                value.encode("utf-8")                                   # must not raise
         self.assertEqual((out["title"], out["project"], out["note"]), ("Fix the login", "Project", "note  here"))
 
     def test_blanks_an_unparseable_due_date_and_an_unknown_estimate(self):
@@ -348,7 +386,8 @@ class TestParseResponse(unittest.TestCase):
     def test_ignores_non_object_items_and_non_string_fields(self):
         out = braindump.parse_response(message(text=json.dumps(
             {"tasks": ["nope", 7, {"title": 123, "front": None, "project": [], "due": 5, "est": {}, "note": None}]})), CODES, TODAY)
-        self.assertEqual(out, [{"title": "123", "front": "", "project": "", "due": "", "est": "", "note": ""}])
+        self.assertEqual(out, [{"title": "123", "front": "", "project": "", "due": "", "est": "",
+                                "importance": None, "urgency": None, "note": ""}])
 
     def test_an_empty_task_list_is_a_valid_answer(self):
         self.assertEqual(self.parse([]), [])

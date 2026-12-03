@@ -458,11 +458,15 @@ def ingest_rank(value):
     return n if 1 <= n <= 5 else None
 
 
-def prepare_ingest_task(item, meeting_id: str, captured_at, url_prefix: str = "solwhisper"):
+def prepare_ingest_task(item, meeting_id: str, captured_at, url_prefix: str = "solwhisper",
+                        trust_priority: bool = TRUST_INGEST_PRIORITY):
     """Validate + normalize one ingest task into a flat spec.
     Returns (spec, None) on success or (None, problem) on a hard validation error
     so the caller can reject the whole batch before writing anything.
-    `url_prefix` namespaces the idempotency key (the brain dump uses its own)."""
+    `url_prefix` namespaces the idempotency key (the brain dump uses its own).
+    `trust_priority`: keep the item's importance/urgency. Off for the meeting ingest
+    (an extractor's guess); on for the brain dump, where it is only ever what the
+    user said in their own words."""
     if not isinstance(item, dict):
         return None, "must be an object"
     title = kiros._oneline(str(item.get("title", ""))).strip()
@@ -485,8 +489,8 @@ def prepare_ingest_task(item, meeting_id: str, captured_at, url_prefix: str = "s
         "category": str(item.get("category", "") or "")[:MAX_INGEST_SHORT],
         "group": ingest_clean(item.get("project", ""), MAX_INGEST_SHORT),
         # Validated to 1–5 but suppressed unless we trust the extractor (inherit front).
-        "importance": ingest_rank(item.get("importance")) if TRUST_INGEST_PRIORITY else None,
-        "urgency": ingest_rank(item.get("urgency")) if TRUST_INGEST_PRIORITY else None,
+        "importance": ingest_rank(item.get("importance")) if trust_priority else None,
+        "urgency": ingest_rank(item.get("urgency")) if trust_priority else None,
         "est": normalize_est(item.get("est")),
         "due": ingest_date(item.get("due")),
         "energy": energy if energy in ENERGY_LEVELS else "",
@@ -581,8 +585,9 @@ def braindump_specs(tasks: list, dump_id: str, today: date) -> list:
     for idx, t in enumerate(tasks):
         spec, problem = prepare_ingest_task(
             {"idx": idx, "title": t["title"], "front": t["front"], "project": t["project"],
-             "est": t["est"], "due": t["due"], "description": t["note"]},
-            dump_id, today.isoformat(), url_prefix=BRAINDUMP_URL_PREFIX)
+             "est": t["est"], "due": t["due"], "description": t["note"],
+             "importance": t.get("importance"), "urgency": t.get("urgency")},
+            dump_id, today.isoformat(), url_prefix=BRAINDUMP_URL_PREFIX, trust_priority=True)
         if spec:
             specs.append(spec)
         else:

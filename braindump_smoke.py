@@ -44,6 +44,7 @@ BOARD = kiros.parse_board("""# KIROS
 - [ ] (AS-SALE) Follow up on the Bluebird quote · est:30m · group:Bluebird Café
 - [ ] (NW-APP) Wire up the signup screen · est:2h · group:Onboarding v2
 - [ ] (NW-MKT) Draft the launch newsletter · est:2h · group:Growth
+- [ ] (NW-APP) Calibrate the depth sensor · est:1h · group:USV - R5
 - [ ] (PR-HLTH) Renew the gym membership · est:30m
 """)
 
@@ -51,7 +52,8 @@ BOARD = kiros.parse_board("""# KIROS
 # deadline, a stated duration, and three unrelated thoughts in one breath.
 DUMP = ("ok so um I need to send the revised quote to bluebird cafe by friday, "
         "and the signup screen in the north wind app is still crashing so somebody has to fix that, "
-        "oh and book the dentist, that's a quick one, maybe half an hour")
+        "oh and book the dentist, that's a quick one, maybe half an hour, "
+        "and update the time switch on USV R5, medium importance, to be done in the coming days")
 
 PRICES = {"claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50), "claude-opus-5-5": (4.0, 20.0)}
 
@@ -166,22 +168,29 @@ def main() -> int:
 
     print("\ntasks:")
     for t in tasks:
-        print("  - %-48s front=%-8s project=%-14s due=%-10s est=%-4s" % (
-            t["title"][:48], t["front"] or "(none)", t["project"] or "-", t["due"] or "-", t["est"] or "-"))
+        print("  - %-48s front=%-8s project=%-14s due=%-10s est=%-4s imp=%s urg=%s" % (
+            t["title"][:48], t["front"] or "(none)", t["project"] or "-", t["due"] or "-", t["est"] or "-",
+            t["importance"] or "-", t["urgency"] or "-"))
 
     # Judgement calls — a miss here is a prompt/model-quality signal, not a broken wire.
     friday = next_weekday(today, 4).isoformat()
     quote = next((t for t in tasks if "quote" in t["title"].lower()), None)
     crash = next((t for t in tasks if any(w in t["title"].lower() for w in ("signup", "crash"))), None)
     dentist = next((t for t in tasks if "dentist" in t["title"].lower()), None)
+    switch = next((t for t in tasks if "switch" in t["title"].lower()), None)
     expectations = [
-        ("three separate thoughts → at least three tasks", len(tasks) >= 3),
+        ("four separate thoughts → at least four tasks", len(tasks) >= 4),
         ("the quote is filed under Acme Studio › Sales", bool(quote) and quote["front"] == "AS-SALE"),
         ("…with the existing project's exact spelling", bool(quote) and quote["project"] == "Bluebird Café"),
         ("…and 'by friday' resolved to %s" % friday, bool(quote) and quote["due"] == friday),
         ("misheard 'north wind app' → Northwind › App", bool(crash) and crash["front"] == "NW-APP"),
         ("the dentist is Personal › Health, or left unsorted", bool(dentist) and dentist["front"] in ("PR-HLTH", "")),
         ("'half an hour' → est 30m", bool(dentist) and dentist["est"] == "30m"),
+        ("loosely spoken 'USV R5' → the listed project 'USV - R5'", bool(switch) and switch["project"] == "USV - R5"),
+        ("…and the project settles the company (a Northwind category)", bool(switch) and switch["front"].startswith("NW-")),
+        ("'medium importance' → importance 3", bool(switch) and switch["importance"] == 3),
+        ("'in the coming days' → urgency 3", bool(switch) and switch["urgency"] == 3),
+        ("nothing stated → no priority set", bool(dentist) and dentist["importance"] is None),
     ]
     print("\nexpectations:")
     for label, ok in expectations:

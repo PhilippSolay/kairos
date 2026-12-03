@@ -80,10 +80,11 @@ EXAMPLE_TITLE_MAX = 60
 NAME_MAX = 60                   # company / category / project names
 CODE_MAX = 32                   # generated codes are ~8 chars; longer ones are not offered
 MAX_FRONTS = 100
-MAX_PROJECTS_PER_COMPANY = 12
+MAX_PROJECTS_PER_COMPANY = 80   # = the total: one company may own every project (most boards have one or two)
 MAX_PROJECTS_TOTAL = 80
 MAX_PROMPT_CHARS = 60_000       # the caps above keep a request under this; build_request enforces it
 
+RANKS = ("1", "2", "3", "4", "5")    # the board's importance / urgency scale
 EST_CHOICES = ("30m", "1h", "2h", "4h", "8h")
 UNSURE = "?"                    # not a legal front code (FRONT_RE), so it can't collide with one
 TRIAGED_LANES = ("today", "active", "delegated", "parking")   # lanes the user put a task in on purpose
@@ -97,11 +98,13 @@ The dump is raw dictation. It rambles, repeats itself, and contains filler and s
 Create one task for each distinct thing the person needs to do, decide, follow up on, or remember:
 
 - title: the concrete next action, starting with a verb ("Send revised quote to Bluebird", not "quote"). Keep names, numbers and specifics. Aim for under 70 characters. Write it in the language of the dump.
-- front: the code of the category the task belongs to, chosen from the board's category list. The example tasks next to each category show what kind of work lives there. Use "?" when the dump does not make the company clear — a wrong category is worse than none.
-- project: if the task belongs to one of the listed projects, that project's exact name as listed. A new name only when the dump clearly names a client or project that is not listed. Otherwise empty.
+- project: if the task is about one of the listed projects, that project's exact name as listed. People say project names loosely — "USV R5" is the listed "USV - R5", a missing dash, a different word order or one misheard word is still that project — so check the list before deciding a name is new. A new name only when the dump clearly names a client or project that is not listed. Otherwise empty.
+- front: the code of the category the task belongs to, chosen from the board's category list. The example tasks next to each category show what kind of work lives there. When the task is about a listed project, the company is that project's company: pick the category of that company that fits the kind of work. Use "?" only when neither a project nor the dump makes the company clear — a wrong category is worse than none.
 - due: a date (YYYY-MM-DD) only when the dump states or clearly implies a deadline ("by Friday", "tomorrow", "end of the month"), resolved against today's date. Otherwise empty.
 - est: only when the dump says how long the task takes — the closest of 30m, 1h, 2h, 4h, 8h. Otherwise empty.
-- note: details from the dump that matter for doing the task but do not fit in the title. Otherwise empty.
+- importance: only when the dump says how much the task matters, as a number on the board's scale: 1 trivial, 2 low, 3 medium, 4 high, 5 critical. Otherwise empty.
+- urgency: only when the dump says how soon it presses, on the same scale: 1 whenever, 2 no rush, 3 in the coming days, 4 urgent, 5 right now. Otherwise empty. A stated date goes in due, not here.
+- note: details from the dump that matter for doing the task but do not fit in the title. Do not repeat what the other fields already hold (project, deadline, duration, importance, urgency). Otherwise empty.
 
 Split a thought that contains several actions into several tasks, and merge repeats of the same thing into one. Capture every distinct thought — the person is relying on nothing being lost — but never invent tasks, deadlines or details that are not in the dump. If the dump contains nothing to act on, return an empty list.
 
@@ -228,9 +231,11 @@ def response_schema(codes: list) -> dict:
             "project": text,
             "due": text,
             "est": {"type": "string", "enum": [""] + list(EST_CHOICES)},
+            "importance": {"type": "string", "enum": [""] + list(RANKS)},
+            "urgency": {"type": "string", "enum": [""] + list(RANKS)},
             "note": text,
         },
-        "required": ["title", "front", "project", "due", "est", "note"],
+        "required": ["title", "front", "project", "due", "est", "importance", "urgency", "note"],
         "additionalProperties": False,
     }
     return {"type": "object", "properties": {"tasks": {"type": "array", "items": item}},
@@ -323,6 +328,12 @@ def _plain_title(title: str) -> str:
     return _LEADING_PAREN.sub(unwrap, title, count=1).lstrip("( ").strip()
 
 
+def _rank(value):
+    """A stated importance / urgency as an int 1–5, else None (nothing stated)."""
+    text = _text(value).strip()
+    return int(text) if text in RANKS else None
+
+
 def clean_task(item, valid_codes, today: date) -> dict | None:
     """One model-proposed task → a bounded, validated dict, or None if it has no
     title. Anything unrecognised degrades to empty rather than failing the dump."""
@@ -339,6 +350,8 @@ def clean_task(item, valid_codes, today: date) -> dict | None:
         "project": _shorten(_text(item.get("project")), PROJECT_MAX),
         "due": _due(_text(item.get("due")), today),
         "est": est if est in EST_CHOICES else "",
+        "importance": _rank(item.get("importance")),
+        "urgency": _rank(item.get("urgency")),
         "note": _text(item.get("note")).strip()[:NOTE_MAX],
     }
 
@@ -544,7 +557,8 @@ def _note_fallback_rejection(model: str, rejection: BraindumpError) -> None:
 
 def extract_tasks(client: ClaudeClient, dump: str, context: dict, today: date, *,
                   model: str | None = None, sleep=time.sleep, clock=time.monotonic) -> list:
-    """A brain dump → a list of {title, front, project, due, est, note} dicts.
+    """A brain dump → a list of {title, front, project, due, est, importance, urgency,
+    note} dicts (importance / urgency: 1–5, or None when the dump stated none).
     `front` is a code from `context` or "" (uncategorised). Raises BraindumpError.
     `sleep` and `clock` are injectable so the retry/budget policy is testable."""
     text = (dump or "").strip()

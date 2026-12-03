@@ -112,11 +112,13 @@ class TestBraindumpEndpoint(_BraindumpServerCase):
         self.assertEqual(row["added"], users_today)                            # stamped with the USER's date
         self.assertEqual(rows["kiros:braindump:%s:1" % dump_id]["lane"], "inbox")
 
-    def test_the_model_never_sets_priority(self):
+    def test_priority_is_set_only_when_the_dump_stated_one(self):
+        self.claude.tasks = [task("Plain"), task("Ranked", importance="3", urgency="5")]
         dump_id = self.new_id()
         self.dump(self.user, dump_id=dump_id)
-        row = self.rows(self.user, dump_id)[0]
-        self.assertEqual((row["importance"], row["urgency"]), (None, None))      # inherits its category
+        rows = {r["title"]: r for r in self.rows(self.user, dump_id)}
+        self.assertEqual((rows["Plain"]["importance"], rows["Plain"]["urgency"]), (None, None))   # inherits its category
+        self.assertEqual((rows["Ranked"]["importance"], rows["Ranked"]["urgency"]), (3, 5))
 
     def test_tasks_keep_their_spoken_order_in_the_board_file(self):
         self.claude.tasks = [task("First thing"), task("Second thing"), task("Third thing")]

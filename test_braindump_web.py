@@ -199,7 +199,20 @@ class TestInboxWriter(_UserCase):
     def test_specs_carry_the_users_date_and_the_dumps_own_url_namespace(self):
         spec = self.specs("One")[0]
         self.assertEqual((spec["added"], spec["url"]), (TODAY, "kiros:braindump:%s:0" % DUMP))
-        self.assertEqual((spec["importance"], spec["urgency"]), (None, None))     # the model never sets priority
+        self.assertEqual((spec["importance"], spec["urgency"]), (None, None))     # nothing stated → inherits its category
+
+    def test_a_priority_the_user_stated_is_written_to_the_task(self):
+        specs = web.braindump_specs([task("Ranked", importance="3", urgency="4") | {"importance": 3, "urgency": 4},
+                                     task("Unranked") | {"importance": None, "urgency": None}], DUMP, TODAY)
+        self.assertEqual([(s["importance"], s["urgency"]) for s in specs], [(3, 4), (None, None)])
+        web.write_inbox_tasks(self.uid, self.board(), specs)
+        ranked = next(t for t in self.board().sections["inbox"] if t.title == "Ranked")
+        self.assertEqual((ranked.importance, ranked.urgency), (3, 4))
+
+    def test_the_meeting_ingest_still_does_not_trust_an_extractors_priority(self):
+        spec, _ = web.prepare_ingest_task({"idx": 0, "title": "From a meeting", "importance": 5, "urgency": 5},
+                                          "mtg1", TODAY.isoformat())
+        self.assertEqual((spec["importance"], spec["urgency"]), (None, None))
 
     def test_an_item_the_validator_rejects_is_dropped_and_logged_not_fatal(self):
         too_long = task("x" * (web.MAX_INGEST_TITLE + 1))

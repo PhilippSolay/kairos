@@ -203,8 +203,16 @@ One request, structured output, no tools, no sampling params, thinking left adap
 `effort: low`. Per task: `title` (verb-first, ≤ ~70 chars, the dump's language), `front`
 (enum of real codes, or `?`), `project` (an existing project's exact name, a clearly named new
 one, or empty), `due` (only if stated; relative dates resolved against `today`), `est` (only if
-stated), `note` (details that didn't fit the title). **Not** asked for: importance/urgency —
-tasks inherit their category's defaults (`TRUST_INGEST_PRIORITY = False`, same as SolWhisper).
+stated), `importance` / `urgency` (1–5, **only if you said it** — "medium importance" → 3, "in the
+coming days" → urgency 3; nothing stated → the task inherits its category's defaults), `note`
+(details that didn't fit the title, and nothing the other fields already hold). The model never
+*guesses* a priority; the SolWhisper ingest still ignores an extractor's priority
+(`TRUST_INGEST_PRIORITY = False`).
+
+A task about a listed project gets that project's exact name even when it was said loosely
+("USV R5" → "USV - R5"), and the project settles the company. Every project on the board is
+listed (up to 80) — first use in production showed a per-company cap of 12 dropping the very
+project the dump named, on a board with one company and dozens of projects.
 
 Reliability: one retry of a transient failure (overload, rate limit, dropped connection); the
 refusal fallback is dropped — once, remembered for the process, and logged — if the API rejects
@@ -306,7 +314,8 @@ expectations met (category, existing project spelling, "by friday" → the date,
 ## Not built (deliberately)
 
 - In-app speech recognition (the OS already does it, more reliably).
-- AI-sorting of items already in the Inbox, auto-priority, auto-creating categories.
+- AI-sorting of items already in the Inbox, guessed priorities (a stated one is kept),
+  auto-creating categories.
 - Per-user API keys, or an allowlist of accounts (`all` is everyone who signs up; `admin` is
   the safe setting until one of the two exists).
 - Honouring `retry-after` on a 429 (one short retry, then the user decides).
