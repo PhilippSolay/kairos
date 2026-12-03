@@ -126,6 +126,7 @@ BRAINDUMP_ROUTES = {                                          # POST path → Ha
 BRAINDUMP_ERRORS = {
     "invalid": (400, "Nothing to sort — say or type something first."),
     "too_long": (413, "That's a long one — split it into two dumps."),
+    "full": (413, BOARD_FULL_ERROR),
     "in_progress": (409, "Still sorting your last dump — give it a few seconds, then try again."),
     "rate_limited": (429, "Brain dump has hit its hourly limit. Try again in a little while."),
     "refused": (422, "Claude declined to sort this one. Reword it, or save it as one task."),
@@ -249,11 +250,12 @@ PUBLIC_PAGES = {"/login": "login.html", "/signup": "signup.html",
 # Dropping 'unsafe-inline' from script-src means moving those inline pieces out first.
 CSP = "; ".join((
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    # Cloudflare also injects its analytics beacon (script + the endpoint it reports to).
+    "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data: blob:",
-    "connect-src 'self'",
+    "connect-src 'self' https://cloudflareinsights.com",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -1766,6 +1768,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._braindump_fail("too_long")
         if braindump.key_problem():         # no key, or one that is not Anthropic's (never sent)
             return self._braindump_fail("unconfigured")
+        if board_is_full(uid):              # like every other route that adds lines — and before the paid call
+            return self._braindump_fail("full")
         if braindump_tasks(self._board(uid), dump_id):
             return self._braindump_reply(uid, dump_id, created=0, replayed=True)
         with braindump_slot(uid) as free:

@@ -356,6 +356,18 @@ class TestHandlerFailurePaths(_UserCase):
             self.assertTrue(handler._braindump_ready(member(self.uid, admin=True)))
             self.assertFalse(handler._braindump_ready(member(self.uid)))
 
+    def test_a_full_board_takes_no_dump_and_makes_no_paid_call(self):
+        # Every other route that adds lines stops at the board cap; a dump adds up to 40.
+        handler = _Handler()
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-test-key"}), \
+                mock.patch.object(web, "MAX_BOARD_BYTES", 10), \
+                mock.patch.object(_Handler, "_braindump_run", side_effect=AssertionError("must not be called")):
+            os.environ.pop("KIROS_BRAINDUMP_BASE", None)
+            handler._braindump(member(self.uid), {"text": "some dump", "dump_id": DUMP})
+        self.assertEqual(handler.sent[0], 413)
+        self.assertEqual(handler.sent[1]["error"], web.BOARD_FULL_ERROR)
+        self.assertEqual(handler.sent[1]["kind"], "full")
+
     def test_status_and_undo_act_on_the_signed_in_user_only(self):
         web.write_inbox_tasks(self.uid, self.board(), self.specs("Mine"))
         other = "braindump-other-%d" % _UserCase.counter

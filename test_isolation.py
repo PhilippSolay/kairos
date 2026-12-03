@@ -628,7 +628,7 @@ class TestContentSecurityPolicy(_ServerCase):
         self.assertEqual(app["frame-ancestors"], ["'none'"])
         self.assertEqual(app["base-uri"], ["'self'"])
         self.assertEqual(app["form-action"], ["'self'"])
-        self.assertEqual(app["connect-src"], ["'self'"])
+        self.assertEqual(app["connect-src"], ["'self'", "https://cloudflareinsights.com"])
         for directive, sources in app.items():                        # never a blanket allow
             self.assertFalse({"*", "http:", "https:", "'unsafe-eval'"} & set(sources), directive)
 
@@ -644,6 +644,16 @@ class TestContentSecurityPolicy(_ServerCase):
         # The font stylesheet (googleapis) pulls its font files from gstatic.
         self.assertIn("https://fonts.googleapis.com", policy["style-src"])
         self.assertIn("https://fonts.gstatic.com", policy["font-src"])
+
+    def test_policy_allows_what_the_proxy_adds_in_production(self):
+        # Cloudflare, in front of production, injects its analytics beacon into every
+        # HTML page: a script from static.cloudflareinsights.com that reports to
+        # cloudflareinsights.com. It is not in the repo's HTML, so the scan above
+        # cannot see it — seen on the live login page, 2026-12-03.
+        import kiros_web
+        policy = self._policy({"Content-Security-Policy": kiros_web.CSP})
+        self.assertIn("https://static.cloudflareinsights.com", policy["script-src"])
+        self.assertIn("https://cloudflareinsights.com", policy["connect-src"])
 
     def test_json_and_icon_responses_keep_their_own_headers(self):
         c = self.client
