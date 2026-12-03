@@ -1097,6 +1097,28 @@ body.wide .fab-dump { display: none; }          /* Matrix has no FABs */
 .dump-foot button:disabled { opacity: 0.6; cursor: default; }
 .dump-undo { color: var(--muted); }
 
+/* Full screen: a page to write on, not a dialog. One 700px column — the question, then
+   the text with no box around it. (Overrides the .modal / .modal-card chrome above.) */
+.dump-modal { padding: 0; align-items: stretch; justify-content: stretch; }
+.dump-modal .modal-scrim { background: var(--bg); }
+.dump-modal .dump-card {
+  width: 100%; max-width: none; height: 100%; max-height: none; overflow-y: auto;
+  background: transparent; border: 0; border-radius: 0; box-shadow: none;
+  padding: 14vh 24px 32px; gap: 22px; align-items: center;
+}
+.dump-modal .dump-card > * { width: min(700px, 100%); }
+.dump-modal .dump-close { position: fixed; top: 22px; right: 24px; width: 40px; }
+.dump-modal .dump-title { font-size: 46px; font-weight: 500; line-height: 1.1; letter-spacing: -0.01em; }
+.dump-modal .dump-text {
+  font-family: var(--display); font-size: 27px; line-height: 1.4; color: var(--text);
+  background: transparent; border: 0; border-radius: 0; box-shadow: none; outline: none;
+  padding: 0 0 64px; min-height: 42vh; max-height: none;
+}
+.dump-modal .dump-text:focus { border: 0; box-shadow: none; outline: none; }
+.dump-modal .dump-send { right: 0; bottom: 4px; width: 46px; height: 46px; }
+.dump-modal .dump-summary { font-size: 20px; }
+.dump-modal .dump-list { max-height: none; }
+
 /* Sorting: a quiet bar sweeps the top edge. Animated as a background so nothing overflows the card. */
 .dump-card.is-busy::before {
   content: ""; position: absolute; left: 18px; right: 18px; top: 0; height: 2px; border-radius: 2px;
@@ -1124,8 +1146,9 @@ body.wide .fab-dump { display: none; }          /* Matrix has no FABs */
 
 @media (max-width: 640px) {
   .fab-dump { right: 23px; bottom: 84px; }
-  .dump-modal { align-items: flex-start; }        /* keep the box above the on-screen keyboard */
-  .dump-text { min-height: 150px; max-height: 38vh; }
+  .dump-modal .dump-card { padding: 72px 20px 24px; gap: 16px; }
+  .dump-modal .dump-title { font-size: 34px; }
+  .dump-modal .dump-text { font-size: 23px; min-height: 30vh; }     /* short: the send button stays above the keyboard */
   .dump-foot { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) {
