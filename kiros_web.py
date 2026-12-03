@@ -15,6 +15,7 @@ import base64
 import contextlib
 import dataclasses
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -76,6 +77,18 @@ MAX_BODY = 1 << 20                                # reject request bodies larger
 MAX_TASK_TITLE = 500                              # chars: task name, capture text
 MAX_NAME = 120                                    # chars: company, category, project, delegate
 MAX_TASK_URL = 2000                               # chars: a task's source link
+MAX_EMAIL = 254                                   # chars: longest valid address (auth.valid_email)
+# Cloudflare's published ranges (cloudflare.com/ips-v4, /ips-v6 — fetched 2026-12-03).
+# CF-Connecting-IP is believed only from these peers: the origin also answers direct
+# connections, where anyone can send that header. ASSUMES Cloudflare stays in front and
+# this list is refreshed when theirs changes; a stale list fails safe (the limiter falls
+# back to the proxy's peer address, as before).
+CLOUDFLARE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+    "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+    "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+    "2a06:98c0::/29", "2c0f:f248::/32"))
 # The fields are capped, but tasks can still be added without end — so the board itself
 # has a ceiling too (roughly 14,000 task lines). Past it, the routes that add or lengthen
 # lines answer 413; completing, reordering and deleting stay open, so a full board can
@@ -390,6 +403,25 @@ def effort_of(est) -> float:
     return kiros.EST_EFFORT[normalize_est(est)]
 
 
+def limiter_email(value):
+    """The e-mail as a rate-limiter key (trimmed, lowercased) — or None when it is
+    longer than any real address. The limiter keeps every key it sees, so an
+    unbounded one would let each login attempt park up to 1 MiB in memory."""
+    email = str(value or "").strip().lower()
+    return email if len(email) <= MAX_EMAIL else None
+
+
+def cloudflare_visitor(peer: str, claimed: str):
+    """The visitor address Cloudflare reports (CF-Connecting-IP), but only when `peer`
+    — the address our own proxy saw connect — really is Cloudflare. Otherwise None."""
+    try:
+        if not any(ipaddress.ip_address(peer) in net for net in CLOUDFLARE_NETS):
+            return None
+        return str(ipaddress.ip_address(claimed.strip()[:64]))
+    except ValueError:                       # either address unparseable → not usable
+        return None
+
+
 def too_long(checks):
     """The first over-long field among (label, value, limit) checks, as a message fit
     to show the user — or None when every value is within its limit."""
@@ -421,7 +453,7 @@ def ingest_rank(value):
     """Coerce to an importance/urgency in 1–5, else None."""
     try:
         n = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):       # OverflowError: JSON 1e999 arrives as inf
         return None
     return n if 1 <= n <= 5 else None
 
@@ -760,11 +792,9 @@ def board_payload(board, today: date, energy=None, minutes=None, n=TODAY_DEFAULT
 
 
 def task_from_fields(f: dict):
-    def as_int(v):
-        try:
-            return int(v)
-        except (TypeError, ValueError):
-            return None
+    # 1–5 or unset (= inherit the category's). An unbounded number would be written to
+    # the board, and a huge one makes scoring overflow on every later read of that board.
+    as_int = ingest_rank
 
     def as_date(v):
         try:
@@ -1117,7 +1147,9 @@ class Handler(BaseHTTPRequestHandler):
         hops = [h.strip() for h in ",".join(self.headers.get_all("X-Forwarded-For") or []).split(",")]
         hops = [h for h in hops if h]
         if hops:
-            return hops[-1]
+            # Behind Cloudflare that peer is a Cloudflare edge (it rotates, and visitors
+            # share it), so take the visitor Cloudflare names — see cloudflare_visitor.
+            return cloudflare_visitor(hops[-1], self.headers.get("CF-Connecting-IP", "")) or hops[-1]
         return self.client_address[0] if self.client_address else "?"
 
     def _board(self, uid: str):
@@ -1350,6 +1382,8 @@ class Handler(BaseHTTPRequestHandler):
         if not name:
             self._json({"ok": False, "error": "Name can't be empty."}, 400)
             return
+        if self._rejects_long(("Name", name, MAX_NAME)):
+            return
         STORE.set_name(uid, name)
         self._json({"ok": True})
 
@@ -1521,6 +1555,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._rl("signup"):
             self._json({"error": "Too many attempts. Try again later."}, 429)
             return
+        if self._rejects_long(("Name", str(body.get("name") or "").strip(), MAX_NAME)):
+            return
         user, err = auth.signup(STORE, body.get("email", ""), body.get("name", ""), body.get("password", ""))
         if err:
             self._json({"error": err}, 400)
@@ -1531,8 +1567,14 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "redirect": "/"}, cookies=self._auth_cookies(token))
 
     def _login(self, body: dict) -> None:
-        email = str(body.get("email", "")).strip().lower()
-        if not (self._rl("login") and RATE.allow("login-email:" + email)):
+        if not self._rl("login"):
+            self._json({"error": "Too many attempts. Try again later."}, 429)
+            return
+        email = limiter_email(body.get("email", ""))
+        if email is None:                    # longer than any real address: same answer as a wrong one
+            self._json({"error": "Wrong email or password."}, 400)
+            return
+        if not RATE.allow("login-email:" + email):
             self._json({"error": "Too many attempts. Try again later."}, 429)
             return
         user, err = auth.login(STORE, body.get("email", ""), body.get("password", ""))
@@ -1639,10 +1681,7 @@ class Handler(BaseHTTPRequestHandler):
         if self._rejects_long(("Category name", name, MAX_NAME), ("Company name", company, MAX_NAME)):
             return
         board = self._board(uid)
-        try:
-            imp = int(body.get("importance", 3))
-        except (TypeError, ValueError):
-            imp = 3
+        imp = ingest_rank(body.get("importance")) or 3       # 1–5, else the default
         code = gen_front_code(board, company, name)
         kiros.add_front(bp, code, name, company, imp)
         self._json({"ok": True, "code": code})
@@ -1652,10 +1691,12 @@ class Handler(BaseHTTPRequestHandler):
         name = str(nm).strip() if nm else None
         if self._rejects_long(("Category name", name or "", MAX_NAME)):
             return
+        for label, value in (("Importance", imp), ("Urgency", urg)):
+            if value is not None and ingest_rank(value) is None:
+                self._json({"ok": False, "error": "%s must be 1 to 5." % label}, 400)
+                return
         ok = kiros.update_front(bp, str(body.get("code", "")),
-                                importance=int(imp) if imp is not None else None,
-                                urgency=int(urg) if urg is not None else None,
-                                name=name)
+                                importance=ingest_rank(imp), urgency=ingest_rank(urg), name=name)
         self._json({"ok": ok})
 
     # -- Ingest (bearer auth; never mutates taxonomy; idempotent by url) --

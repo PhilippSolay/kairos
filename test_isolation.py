@@ -438,6 +438,57 @@ class TestInputHardening(_ServerCase):
         self.assertEqual(len(after[2]), len(fronts) + 1)
         self.assertEqual(len(after[3]), len(companies) + 1)
 
+    def test_out_of_range_priority_numbers_cannot_break_the_board(self):
+        # A 400-digit importance used to be written to the board; scoring it (int x float)
+        # then raised OverflowError on every /api/tasks and /api/board for that user.
+        c, huge = self.client, 10 ** 400
+        for n, bad in enumerate((huge, -3, 0, 6, float("inf"), "99")):
+            status, body = c.post("/api/task/save", {"lane": "inbox", "fields": {
+                "title": "priority probe %d" % n, "front": "PR-HOME", "importance": bad, "urgency": bad}})
+            self.assertEqual((status, body["ok"]), (200, True), repr(bad)[:20])
+        status, body = c.post("/api/project/save", {"company": "Personal", "name": "Huge", "importance": huge})
+        self.assertEqual(status, 200)
+        code = body["code"]
+        for field in ("importance", "urgency"):
+            for bad in (huge, 0, 6, "x"):
+                status, body = c.post("/api/front/update", {"code": code, field: bad})
+                self.assertEqual(status, 400, "%s=%r" % (field, str(bad)[:8]))
+                self.assertIn("1 to 5", body["error"])
+        self.assertTrue(c.post("/api/front/update", {"code": code, "importance": 5, "urgency": "2"})[1]["ok"])
+
+        status, data = c.get("/api/tasks")                       # the board still loads
+        self.assertEqual(status, 200)
+        self.assertEqual(c.get("/api/board")[0], 200)
+        probes = [t for t in data["tasks"] if t["title"].startswith("priority probe")]
+        self.assertEqual(len(probes), 6)
+        self.assertEqual({(t["importance"], t["urgency"]) for t in probes}, {(None, None)})   # unset → inherits
+        front = next(f for f in data["fronts"] if f["code"] == code)
+        self.assertEqual((front["importance"], front["urgency"]), (5, 2))
+
+    def test_valid_priority_numbers_are_kept(self):
+        c = self.client
+        raw = c.post("/api/task/save", {"lane": "inbox", "fields": {
+            "title": "keeps its numbers", "front": "PR-HOME", "importance": 5, "urgency": "1"}})[1]["raw"]
+        self.assertIn("importance:5 · urgency:1", raw)
+
+    def test_overlong_account_fields_are_refused(self):
+        c, fresh = self.client, Client(self.base)
+        status, body = fresh.post("/api/auth/signup", {"email": "long@x.co", "name": "n" * 121,
+                                                       "password": "password1"}, with_csrf=False)
+        self.assertEqual(status, 400)
+        self.assertIn("Name is too long", body["error"])
+        status, body = c.post("/api/profile/name", {"name": "n" * 121})
+        self.assertEqual(status, 400)
+        self.assertIn("Name is too long", body["error"])
+        self.assertTrue(c.post("/api/profile/name", {"name": "n" * 120})[1]["ok"])
+        # An e-mail longer than any real address never becomes a rate-limiter key.
+        status, body = fresh.post("/api/auth/login", {"email": "a" * 300 + "@x.co", "password": "password1"},
+                                  with_csrf=False)
+        self.assertEqual((status, body["error"]), (400, "Wrong email or password."))
+        import kiros_web
+        self.assertEqual(kiros_web.limiter_email("A@X.co "), "a@x.co")
+        self.assertIsNone(kiros_web.limiter_email("a" * 300 + "@x.co"))
+
     def test_structure_names_cannot_inject_lines(self):
         c = self.client
         for ch in ("\n", "\x85"):
@@ -597,6 +648,40 @@ class TestClientAddress(unittest.TestCase):
     def test_no_usable_header_falls_back_to_the_socket_peer(self):
         self.assertEqual(self._ip(), "10.0.0.9")
         self.assertEqual(self._ip(" , "), "10.0.0.9")
+
+    # Behind Cloudflare the proxy's peer is a Cloudflare edge, not the visitor. Cloudflare
+    # names the visitor in CF-Connecting-IP — believed only when the peer really is Cloudflare,
+    # because the origin also answers direct connections, where anyone can send that header.
+    def _ip_cf(self, xff, visitor):
+        handler = self.kw.Handler.__new__(self.kw.Handler)
+        handler.headers = email.message.Message()
+        handler.headers["X-Forwarded-For"] = xff
+        if visitor is not None:
+            handler.headers["CF-Connecting-IP"] = visitor
+        handler.client_address = ("10.0.0.9", 5555)
+        return handler._client_ip()
+
+    def test_visitor_address_is_taken_from_cloudflare_when_the_peer_is_cloudflare(self):
+        self.assertEqual(self._ip_cf("172.68.1.2", "203.0.113.50"), "203.0.113.50")
+        self.assertEqual(self._ip_cf("2606:4700::1234", "2001:db8::7"), "2001:db8::7")
+        self.assertEqual(self._ip_cf("198.51.100.1, 162.158.9.9", " 203.0.113.50 "), "203.0.113.50")
+
+    def test_cloudflare_header_is_ignored_from_a_direct_connection(self):
+        self.assertEqual(self._ip_cf("203.0.113.7", "198.51.100.99"), "203.0.113.7")
+
+    def test_cloudflare_peer_without_a_usable_header_keys_on_the_peer(self):
+        self.assertEqual(self._ip_cf("172.68.1.2", None), "172.68.1.2")
+        self.assertEqual(self._ip_cf("172.68.1.2", "not-an-address"), "172.68.1.2")
+        self.assertEqual(self._ip_cf("172.68.1.2", "x" * 5000), "172.68.1.2")
+
+    def test_cloudflare_ranges_match_the_published_list(self):
+        # cloudflare.com/ips-v4 + ips-v6 as fetched 2026-12-03 — refresh both together.
+        self.assertEqual(sorted(str(n) for n in self.kw.CLOUDFLARE_NETS), sorted([
+            "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+            "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+            "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+            "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+            "2a06:98c0::/29", "2c0f:f248::/32"]))
 
 
 class TestContentSecurityPolicy(_ServerCase):

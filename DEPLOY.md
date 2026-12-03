@@ -112,6 +112,8 @@ hand SolWhisper the public `https://kairos.solay.cloud` base URL; the bearer tok
 ever travel over the TLS leg. The rate limiter keys on the **last** `X-Forwarded-For` entry —
 the one Traefik writes (the address that connected to it). It never trusts entries a client
 sent, so it relies on the app being reachable only through Traefik (no published port).
+When that address is one of Cloudflare's (`CLOUDFLARE_NETS` in `kiros_web.py`), the visitor is
+taken from `CF-Connecting-IP` instead — refresh that list if Cloudflare changes its ranges.
 
 **Ingest never mutates the taxonomy.** An unmatched company/category does not create a
 company or front — the task lands in the inbox with the project preserved as its `group`,
