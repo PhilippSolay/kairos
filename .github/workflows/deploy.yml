@@ -25,7 +25,7 @@ jobs:
       - name: Run suite (stdlib-only, no deps)
         run: python -m unittest test_kiros test_auth test_isolation test_backups test_conflict test_offline_sw test_ingest test_projects
       - name: Run JS offline-logic tests (node built-in, no deps)
-        run: node --test web/offline.test.js
+        run: node --test web/offline.test.js web/sw.test.js
 
   build-and-push:
     name: Build & push image
