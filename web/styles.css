@@ -760,29 +760,35 @@ button.btn-danger:active { transform: scale(0.97); }
   .shell { padding: 14px 12px 96px; }
 
   /* Header: ONE row — view pill · company icons · sort · search · settings. */
-  .top { gap: 8px; margin-bottom: 14px; flex-wrap: nowrap; }
+  .top { gap: 6px; margin-bottom: 14px; flex-wrap: nowrap; }
   .top-left, .tabs { display: none; }
   .view-pick {
     display: block; flex: 0 0 auto; appearance: none; -webkit-appearance: none;
     font: inherit; font-size: 14px; font-weight: 500; color: var(--text);
-    background: var(--surface) no-repeat right 11px center / 10px 10px
+    background: var(--surface) no-repeat right 9px center / 10px 10px
       url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.5 3.5 5 7l3.5-3.5' fill='none' stroke='%23999' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    border: 1px solid var(--border); border-radius: 999px; padding: 7px 28px 7px 14px; cursor: pointer;
+    border: 1px solid var(--border); border-radius: 999px; padding: 7px 24px 7px 12px; cursor: pointer;
   }
-  .top-right { flex: 1 1 auto; min-width: 0; margin-left: 0; gap: 8px; flex-wrap: nowrap; }
-  .top-tools { gap: 6px; min-width: 0; }
-  .vtools { gap: 6px; min-width: 0; }
+  .top-right { flex: 1 1 auto; min-width: 0; margin-left: 0; gap: 6px; flex-wrap: nowrap; }
+  .top-tools { gap: 4px; min-width: 0; }
+  .vtools { gap: 4px; min-width: 0; }
   /* An open search takes the row: the icons step aside instead of wrapping. */
   .vtools:has(.srch.open) { flex: 1 1 auto; }
   .vtools:has(.srch.open) > :not(.srch) { display: none; }
   .top-tools:has(.srch.open) { flex: 1 1 auto; }
   .srch.open { flex: 1 1 auto; min-width: 0; }
   .srch.open .srch-input { flex: 1 1 auto; width: auto; min-width: 0; }
-  .co-toggle { padding: 3px; gap: 1px; }
-  .co-btn { padding: 4px 5px; }
-  .co-btn img { width: 16px; height: 16px; }
-  .sort-toggle { padding: 7px 9px; }
-  .icon-btn { width: 30px; height: 30px; }
+  /* Icons: 20px glyphs (company icons keep their desktop size) on snug targets — the row
+     still fits a 375px phone with All + 4 companies. Short of room (narrower phone, more
+     companies, the offline pill) the company strip shrinks and scrolls sideways instead of
+     pushing search onto settings. */
+  .co-toggle { padding: 2px; gap: 0; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .co-toggle::-webkit-scrollbar { display: none; }
+  .co-btn { padding: 4px 3px; flex: 0 0 auto; }
+  .sort-toggle { padding: 7px; gap: 3px; }
+  .sort-toggle .sort-glyph svg { width: 20px; height: 20px; }
+  .icon-btn { width: 32px; height: 32px; }
+  .icon-btn svg { width: 20px; height: 20px; }
 
   /* Toolbar */
   .mg-search { min-width: 0; }
@@ -792,6 +798,7 @@ button.btn-danger:active { transform: scale(0.97); }
   .board { gap: 10px; scroll-snap-type: x mandatory; scrollbar-width: none; }
   .board::-webkit-scrollbar { display: none; }
   .board-col { flex: 0 0 100%; min-width: 0; max-width: none; padding: 0; scroll-snap-align: start; }
+  .board-add { display: none; }   /* the (+) adds to the column in view instead (app.js fabLane) */
 
   /* Card feed — slightly denser on phones */
   .t-card { padding: 12px 13px; }

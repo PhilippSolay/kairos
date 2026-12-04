@@ -2260,8 +2260,11 @@ function switchView(name) {
 }
 
 // --- URL routing: each view gets a hash slug so a reload reopens the same screen ---
+// (Phones excepted: they always open on Today — see the boot call at the bottom.)
 const VIEWS = ["board", "matrix", "today", "now", "stats", "manage"];
 const DEFAULT_VIEW = "board";
+const PHONE_MQ = "(max-width: 640px)";   // the phone layout's breakpoint in styles.css
+const isPhone = () => !!(window.matchMedia && matchMedia(PHONE_MQ).matches);
 function viewFromHash() {
   const h = location.hash.replace(/^#\/?/, "");
   return VIEWS.includes(h) ? h : DEFAULT_VIEW;
@@ -2281,7 +2284,21 @@ if (viewPick) viewPick.onchange = () => { location.hash = viewPick.value; };
 
 // Manage wiring
 $("#editor-panel").onsubmit = (e) => e.preventDefault();
-$("#fab-new").onclick = () => openEditor(null);
+// The (+) on a phone's Board adds to the column in view (the per-column "Add task" buttons are
+// hidden there); anywhere else a new task lands in the Inbox. "In view" = the column showing the
+// most of itself, so a half-finished swipe still picks the one you're looking at.
+function fabLane() {
+  if (!isPhone() || viewFromHash() !== "board") return "";
+  const board = $("#board"), view = board.getBoundingClientRect();
+  let lane = "", most = 0;
+  board.querySelectorAll(".board-col").forEach((col) => {
+    const r = col.getBoundingClientRect();
+    const shown = Math.min(r.right, view.right) - Math.max(r.left, view.left);
+    if (shown > most) { most = shown; lane = col.dataset.lane; }
+  });
+  return lane === "done" ? "" : lane;   // "done" is a completion flag, not a lane you create into
+}
+$("#fab-new").onclick = () => openEditor(null, null, fabLane());
 document.querySelectorAll("[data-close]").forEach((b) => b.onclick = closeEditor);
 $("#ed-delete").onclick = armDelete;
 $("#ed-doit").onclick = doIt;
@@ -3037,6 +3054,7 @@ initOnboarding();
 
 load().catch((err) => toast("Could not reach Kiros: " + err.message));
 loadManage().catch((err) => toast("Manage failed: " + err.message));  // populates mg (for the FAB/editor on any view)
+if (isPhone() && viewFromHash() !== "today") history.replaceState(null, "", "#today");   // phones always open on Today
 switchView(viewFromHash());  // open the screen named in the URL hash (defaults to Board)
 
 // PWA: register the shell service worker (lets the installed app open offline)
