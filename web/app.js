@@ -2697,14 +2697,77 @@ async function profPost(path, data) {
   if (ok && path === "/api/profile/deactivate") await kirosOffline.forget();
   return { ok, body };
 }
+// The copy-paste brief for an assistant (Claude / Claude Code) to file tasks via the
+// ingest API. Live taxonomy is fetched by the assistant itself (GET …/fronts), so
+// the prompt never goes stale; the token is embedded only right after creation.
+function claudeIngestPrompt(base, token) {
+  const tok = token || "<PASTE_YOUR_KIROS_TOKEN>";
+  return `You can add tasks to my Kiros inbox (my task manager) over HTTP.
+
+Base URL: ${base}
+Auth header: Authorization: Bearer ${tok}
+Treat the token like a password. It can only read my companies/categories/projects and add inbox tasks.
+
+## 1. Read my taxonomy first (every time, it changes)
+GET ${base}/api/ingest/fronts
+-> { companies: [..], fronts: [{code, name, company, importance}], projects: [{name, company, open}] }
+- company  = a business I work for/in (companies[])
+- category = a work area inside ONE company: fronts[].name, identified by fronts[].code
+- project  = a specific client job / sub-project, free text (projects[].name = ones in use)
+
+## 2. Turn what I say into tasks
+- Title: one concrete next action, verb first, max ~80 chars ("Send revised quote to Bluebird", not "Bluebird quote"). Split compound items into separate tasks.
+- Map each task:
+  - front: the code of the matching category. Best signal; wins when it exists.
+  - company + category: names exactly as listed (fallback when no code fits).
+  - project: reuse an existing project name verbatim (same spelling) when it matches; a new name is fine for genuinely new work.
+  - Never invent a company or category. If nothing fits, leave front/company/category empty: it lands uncategorised in the inbox and I triage it later.
+- Optional, only if I said or clearly implied it:
+  - est: 30m | 1h | 2h | 4h | 8h | Split (default 1h)
+  - due: YYYY-MM-DD (resolve "Friday" etc. against today's date)
+  - importance, urgency: 1-5
+  - energy: low | med | high
+  - avoid: true if I'm dreading / putting it off
+  - description: short context worth keeping (who, why, links), not a restatement of the title
+- Don't ask me to confirm the mapping; the inbox is the triage lane. Just file.
+
+## 3. File them in ONE call
+POST ${base}/api/ingest/tasks   (Content-Type: application/json)
+{
+  "source": "claude",
+  "meeting_id": "<unique per batch, e.g. the current timestamp 20261208-1403>",
+  "tasks": [
+    {"idx": 0, "title": "...", "front": "<code>", "company": "...", "category": "...", "project": "...", "est": "30m", "due": "YYYY-MM-DD", "description": "..."}
+  ]
+}
+- meeting_id: unique per batch. idx: 0,1,2... within it. Re-sending the same meeting_id + idx is skipped as a duplicate, so on a retry reuse the same meeting_id.
+- Max 50 tasks per call, and only a few calls per 5 minutes: batch everything.
+- Response: {created, skipped, results: [{idx, status, front, note?}]}. Tell me in one line per task what landed where, and flag any with an empty front.
+
+If you can't make HTTP requests yourself, give me the ready-to-run curl commands instead:
+curl -s -H "Authorization: Bearer ${tok}" ${base}/api/ingest/fronts
+curl -s -X POST -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" -d '{"source":"claude","meeting_id":"20261208-1403","tasks":[...]}' ${base}/api/ingest/tasks`;
+}
+
 function initProfile() {
   const setMsg = (id, text, ok) => { const m = $(id); if (m) { m.textContent = text; m.classList.toggle("ok", !!ok); } };
   // Token UI: connected state only — the secret is hashed at rest and never
   // re-shown, so we reflect hasApiToken and reveal the raw token once on create.
-  const renderToken = (connected) => {
+  const renderPrompt = (connected, token) => {
+    const box = $("#tok-prompt"), text = $("#tok-prompt-text"), hint = $("#tok-prompt-hint");
+    if (!box) return;
+    box.hidden = !connected;
+    if (!connected) return;
+    if (text) text.value = claudeIngestPrompt(location.origin, token);
+    if (hint) hint.textContent = token
+      ? "Your token is in this prompt — paste it into Claude, Claude Code, or a CLAUDE.md / project instructions."
+      : "The token isn't stored readable — paste yours where it says <PASTE_YOUR_KIROS_TOKEN>, or regenerate to get a prompt with a fresh one filled in.";
+  };
+  const renderToken = (connected, token) => {
     const create = $("#tok-create"), revoke = $("#tok-revoke");
     if (create) create.textContent = connected ? "Regenerate token" : "Generate token";
     if (revoke) revoke.hidden = !connected;
+    renderPrompt(connected, token);
   };
   const hideReveal = () => { const r = $("#tok-reveal"); if (r) r.hidden = true; };
 
@@ -2741,11 +2804,20 @@ function initProfile() {
       if (val) val.value = r.body.token;
       if (reveal) reveal.hidden = false;
       if (val) { val.focus(); val.select(); }
-      renderToken(true);
-      setMsg("#tok-msg", "Token created. Copy it now — it won't be shown again.", true);
+      renderToken(true, r.body.token);
+      setMsg("#tok-msg", "Token created. Copy it (or the prompt below) now — it won't be shown again.", true);
     } else {
       setMsg("#tok-msg", r.body.error || "Could not create token.", false);
     }
+  };
+  const promptCopy = $("#tok-prompt-copy");
+  if (promptCopy) promptCopy.onclick = async () => {
+    const text = $("#tok-prompt-text");
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text.value); }
+    catch { text.focus(); text.select(); document.execCommand && document.execCommand("copy"); }
+    promptCopy.textContent = "Copied ✓";
+    setTimeout(() => { promptCopy.textContent = "Copy prompt"; }, 1600);
   };
   const tokRevoke = $("#tok-revoke");
   if (tokRevoke) tokRevoke.onclick = async () => {

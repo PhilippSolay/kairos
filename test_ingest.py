@@ -306,6 +306,27 @@ class TestIngestTasks(_ServerCase):
         self.assertIsNone(row["importance"])
         self.assertIsNone(row["urgency"])
 
+    def test_claude_source_namespaces_url_and_keeps_priority(self):
+        c, tok = self.client, self.fresh_token()
+        status, body = bearer_post(self.base, "/api/ingest/tasks", {
+            "source": "claude", "meeting_id": "cl1", "tasks": [
+                {"idx": 0, "title": "Told Claude directly", "importance": 5, "urgency": 2}]}, tok)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["results"][0]["url"], "claude:cl1:0")
+        row = self._row(c, "claude:cl1:0")
+        # The user's own words → priority kept (unlike the meeting extractor).
+        self.assertEqual((row["importance"], row["urgency"]), (5, 2))
+        # Same meeting_id under the other source is a different key, not a duplicate.
+        status, body = bearer_post(self.base, "/api/ingest/tasks", {
+            "meeting_id": "cl1", "tasks": [{"idx": 0, "title": "Meeting twin"}]}, self.fresh_token())
+        self.assertEqual(body["results"][0]["status"], "created")
+
+    def test_unknown_source_rejected(self):
+        status, _ = bearer_post(self.base, "/api/ingest/tasks", {
+            "source": "../evil", "meeting_id": "us", "tasks": [{"idx": 0, "title": "x"}]},
+            self.fresh_token())
+        self.assertEqual(status, 400)
+
     def test_description_is_task_note_only(self):
         c, tok = self.client, self.fresh_token()
         bearer_post(self.base, "/api/ingest/tasks", {
@@ -442,6 +463,20 @@ class TestIngestFronts(_ServerCase):
         self.assertEqual(sale["name"], "Sales")
         self.assertEqual(sale["company"], "Acme Studio")   # front.surface → "company"
         self.assertEqual(sale["importance"], 4)
+
+    def test_lists_open_projects_with_company(self):
+        bearer_post(self.base, "/api/ingest/tasks", {
+            "source": "claude", "meeting_id": "pj", "tasks": [
+                {"idx": 0, "title": "Quote", "company": "Acme Studio", "category": "Sales",
+                 "project": "Bluebird Café"},
+                {"idx": 1, "title": "Loose", "project": "Orphan Project"}]},
+            self.client.post("/api/token/create", {})[1]["token"])
+        tok = self.client.post("/api/token/create", {})[1]["token"]
+        body = bearer_get(self.base, "/api/ingest/fronts", tok)[1]
+        by_name = {p["name"]: p for p in body["projects"]}
+        self.assertEqual(by_name["Bluebird Café"]["company"], "Acme Studio")
+        self.assertEqual(by_name["Orphan Project"]["company"], "")   # no category vouches
+        self.assertGreaterEqual(by_name["Bluebird Café"]["open"], 1)
 
     def test_requires_bearer_token(self):
         self.assertEqual(bearer_get(self.base, "/api/ingest/fronts", "nope")[0], 401)

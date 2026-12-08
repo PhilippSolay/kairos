@@ -17,6 +17,16 @@ SolWhisper side against it. Tests live in `test_ingest.py`; deploy/curl notes in
 - **Idempotency scans every lane incl. Done.** A re-POST of an already-completed meeting
   task returns `duplicate`, not a fresh inbox item.
 
+**Additive changes, 2026-12-08 (Claude as a second caller):**
+- `GET /api/ingest/fronts` also returns `projects: [{name, company, open}]` — projects on
+  open tasks, with the one company each belongs to ("" if unknown/ambiguous).
+- `POST /api/ingest/tasks` takes `source`: `"solwhisper"` (default) or `"claude"` (else
+  `400`). The url becomes `<source>:<meeting_id>:<idx>`; `claude` keeps the payload's
+  importance/urgency (the user's own words, like the brain dump). `INGEST_SOURCES` in
+  `kiros_web.py`.
+- Settings → API access shows a copy-paste prompt for Claude / Claude Code once a token
+  exists (token filled in right after creation). Built in `claudeIngestPrompt` (web/app.js).
+
 ## Goal
 
 When a SolWhisper transcription yields action items that are *Philipp's*, they land in

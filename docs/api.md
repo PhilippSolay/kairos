@@ -251,8 +251,8 @@ idempotent by task `url`.
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| GET | `/api/ingest/fronts` | — | `{ok, companies[], fronts[]}` — live taxonomy for the extractor to map against |
-| POST | `/api/ingest/tasks` | `{meeting_id, captured_at?, tasks:[…]}` | `{ok, created, skipped, results[]}` |
+| GET | `/api/ingest/fronts` | — | `{ok, companies[], fronts[], projects[]}` — live taxonomy (projects = `{name, company, open}` on open tasks) for the extractor / Claude to map against |
+| POST | `/api/ingest/tasks` | `{source?, meeting_id, captured_at?, tasks:[…]}` | `{ok, created, skipped, results[]}` — `source`: `solwhisper` (default) \| `claude`; namespaces the url and `claude` keeps stated importance/urgency |
 
 Each task in `tasks[]` needs `idx` (int) + `title`; optional `front/company/category/project,
 importance, urgency, est, due, energy, avoid, description`. The **whole batch is validated

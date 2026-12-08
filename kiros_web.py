@@ -108,6 +108,11 @@ ENERGY_LEVELS = ("low", "med", "high")
 # Day-one stance: the extractor's importance/urgency are validated but NOT applied
 # (tasks inherit their front instead). Flip to True once the extraction is trusted.
 TRUST_INGEST_PRIORITY = False
+# Allowed `source` values → whether to keep the payload's importance/urgency. The
+# source also namespaces the idempotency url (`<source>:<meeting_id>:<idx>`).
+# "claude" = an assistant filing what the user told it directly (like the brain
+# dump), so stated priority is kept; SolWhisper's meeting extractor stays a guess.
+INGEST_SOURCES = {"solwhisper": TRUST_INGEST_PRIORITY, "claude": True}
 
 
 def _env_int(name: str, default: int) -> int:
@@ -815,6 +820,26 @@ def task_from_fields(f: dict):
         url=str(f.get("url") or "").strip(), added=as_date(f.get("added")) or date.today(),
         avoid=bool(f.get("avoid")), done=bool(f.get("done")),
     )
+
+
+def projects_list(board) -> list:
+    """Projects (a task's `group`) on open tasks, first-seen spelling, with the one
+    company each belongs to ("" when unknown/ambiguous) and its open-task count.
+    Done tasks don't keep a project alive: an LLM mapping new work should only see
+    live projects. Sorted by name for a stable prompt."""
+    seen: dict = {}
+    for bucket, tasks in board.sections.items():
+        if bucket == "done":
+            continue
+        for t in tasks:
+            name = (t.group or "").strip()
+            if not name:
+                continue
+            key = kiros._norm(name)
+            if key not in seen:
+                seen[key] = {"name": name, "company": kiros.project_company(board, name), "open": 0}
+            seen[key]["open"] += 1
+    return sorted(seen.values(), key=lambda p: p["name"].casefold())
 
 
 def companies_list(board) -> list:
@@ -1706,8 +1731,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- Ingest (bearer auth; never mutates taxonomy; idempotent by url) --
     def _ingest_fronts(self) -> None:
-        """Live taxonomy for the SolWhisper extractor (companies + fronts), so it
-        can map to real codes and show "connected · N companies". Read-only."""
+        """Live taxonomy for a machine caller (SolWhisper, Claude) — companies,
+        categories (fronts) and projects — so it maps to real names/codes and can
+        show "connected · N companies". Read-only. `projects` is additive to the
+        frozen contract; old callers ignore it."""
         user = self._api_user()
         if not user:
             self._json({"error": "invalid or missing token"}, 401)
@@ -1721,6 +1748,7 @@ class Handler(BaseHTTPRequestHandler):
             "fronts": [{"code": code, "name": front.name, "company": front.surface,
                         "importance": front.importance}
                        for code, front in board.fronts.items()],
+            "projects": projects_list(board),
         })
 
     def _ingest_tasks(self, body) -> None:
@@ -1744,6 +1772,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         meeting_id = ingest_clean(body.get("meeting_id", ""), MAX_INGEST_MEETING_ID)
+        source = str(body.get("source") or "solwhisper").strip().lower()
+        if source not in INGEST_SOURCES:
+            self._json({"error": "source must be one of: %s" % ", ".join(sorted(INGEST_SOURCES))}, 400)
+            return
         tasks = body.get("tasks")
         if not meeting_id or not isinstance(tasks, list) or not tasks:
             self._json({"error": "meeting_id and a non-empty tasks[] are required"}, 400)
@@ -1755,7 +1787,9 @@ class Handler(BaseHTTPRequestHandler):
         # Validate the entire batch first — atomic-ish: no partial writes on bad input.
         prepared = []
         for i, item in enumerate(tasks):
-            spec, problem = prepare_ingest_task(item, meeting_id, body.get("captured_at"))
+            spec, problem = prepare_ingest_task(item, meeting_id, body.get("captured_at"),
+                                                url_prefix=source,
+                                                trust_priority=INGEST_SOURCES[source])
             if problem:
                 self._json({"error": "task %d: %s" % (i, problem)}, 400)
                 return

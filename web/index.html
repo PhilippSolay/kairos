@@ -419,12 +419,20 @@
         </section>
         <section>
           <h3>API access</h3>
-          <p class="appear-meta">A bearer token lets SolWhisper file tasks straight into your inbox. The token is shown once on creation — copy it then.</p>
+          <p class="appear-meta">A bearer token lets SolWhisper or Claude file tasks straight into your inbox. The token is shown once on creation — copy it then.</p>
           <div id="tok-reveal" hidden>
             <div class="prof-field">
               <label for="tok-value">Your token — copy now, it won't be shown again</label>
               <input id="tok-value" type="text" readonly autocomplete="off" />
             </div>
+          </div>
+          <div id="tok-prompt" hidden>
+            <div class="prof-field">
+              <label for="tok-prompt-text">Prompt for Claude / Claude Code</label>
+              <textarea id="tok-prompt-text" readonly rows="9" spellcheck="false"></textarea>
+              <p class="appear-meta" id="tok-prompt-hint"></p>
+            </div>
+            <button type="button" class="ghost" id="tok-prompt-copy">Copy prompt</button>
           </div>
           <div class="appear-row">
             <button type="button" class="primary" id="tok-create">Generate token</button>

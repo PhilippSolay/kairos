@@ -1109,6 +1109,9 @@ kbd { font-family: var(--sans); font-size: 12px; line-height: 1; min-width: 22px
 .prof-field label { font-size: 13px; color: var(--muted); }
 .prof-field input { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; color: var(--text); font-size: 15px; font-family: inherit; }
 .prof-field input:disabled { opacity: 0.55; }
+.prof-field textarea { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; color: var(--text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; min-height: 140px; }
+.prof-field textarea:focus { outline: none; border-color: var(--accent); }
+#tok-prompt { margin-bottom: 14px; }
 .prof-field input:focus { outline: none; border-color: var(--accent); }
 .prof-msg { min-height: 16px; font-size: 13px; margin-top: 6px; color: #E3877A; }
 .prof-msg.ok { color: var(--done); }
