@@ -857,6 +857,7 @@ button.btn-danger:active { transform: scale(0.97); }
   font-family: inherit; font-size: 14px; padding: 8px 10px; border-radius: 8px;
   cursor: pointer; text-decoration: none; display: block;
 }
+.account-item[hidden] { display: none; }   /* display:block above would beat plain [hidden] (non-admins saw "Admin dashboard") */
 .account-item:hover { background: var(--surface-2); }
 
 /* ── Theming ─────────────────────────────────────────────────────────────── */
